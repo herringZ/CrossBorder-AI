@@ -1,0 +1,153 @@
+================================================================================
+API v2.shop.get_shop_info (api_id=536)
+path=/api/v2/shop/get_shop_info url=https://partner.shopeemobile.com/api/v2/shop/get_shop_info method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: (none / common only)
+RESP params: shop_name, region, status, sip_affi_shops, is_cb, request_id, auth_time, expire_time, is_sip, is_upgraded_cbsc, merchant_id, shop_fulfillment_flag, is_main_shop, is_direct_shop, linked_main_shop_id, linked_direct_shop_list, is_one_awb, is_mart_shop, is_outlet_shop, mart_shop_id, outlet_shop_info_list, mart_outlet_structure_type
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Customer Service', 'Customized APP', 'Ads Service', 'Swam ERP', 'Livestream Management', 'Ads Facil', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.product.get_item_list (api_id=614)
+path=/api/v2/product/get_item_list url=https://partner.shopeemobile.com/api/v2/product/get_item_list method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: offset(int64,True), page_size(int64,True), update_time_from(timestamp,False), update_time_to(timestamp,False), item_status(string[],True)
+RESP params: error, message, warning, request_id, response
+RESP sample keys: ['item', 'total_count', 'has_next_page', 'next_offset']
+  item[0] keys: ['item_id', 'item_status', 'tag', 'update_time']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Customer Service', 'Customized APP', 'Ads Service', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Ads Facil', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.product.get_item_base_info (api_id=612)
+path=/api/v2/product/get_item_base_info url=https://partner.shopeemobile.com/api/v2/product/get_item_base_info method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: item_id_list(int64[],True), need_tax_info(boolean,False), need_complaint_policy(boolean,False)
+RESP params: error, message, warning, request_id, response
+RESP sample keys: ['item_list']
+  item_list[0] keys: ['item_id', 'category_id', 'item_name', 'description', 'item_sku', 'create_time', 'update_time', 'attribute_list', 'price_info', 'image', 'weight', 'dimension', 'logistic_info', 'pre_order', 'wholesales', 'condition', 'size_chart', 'item_status', 'deboost', 'has_model', 'default_model_id', 'promotion_id', 'video_info', 'brand', 'item_dangerous', 'complaint_policy', 'tax_info', 'description_info', 'description_type', 'stock_info_v2']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Accounting And Finance', 'Marketing', 'Customer Service', 'Brand Membership', 'Customized APP', 'Ads Service', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Ads Facil', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.product.get_item_extra_info (api_id=613)
+path=/api/v2/product/get_item_extra_info url=https://partner.shopeemobile.com/api/v2/product/get_item_extra_info method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: item_id_list(int64[],True)
+RESP params: error, message, warning, request_id, response
+RESP sample keys: ['item_list']
+  item_list[0] keys: ['item_id', 'sale', 'views', 'likes', 'rating_star', 'comment_count']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Customer Service', 'Customized APP', 'Ads Service', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Ads Facil', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.order.get_order_list (api_id=542)
+path=/api/v2/order/get_order_list url=https://partner.shopeemobile.com/api/v2/order/get_order_list method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: time_range_field(string,True), time_from(timestamp,True), time_to(timestamp,True), page_size(int32,True), cursor(string,False), order_status(string,False), response_optional_fields(string,False), request_order_status_pending(boolean,False), logistics_channel_id(int32,False)
+RESP params: request_id, error, message, response, warning
+RESP sample keys: ['more', 'next_cursor', 'order_list']
+  order_list[0] keys: ['order_sn']
+api_permission: ['ERP System', 'Seller In House System', 'Order Management', 'Customer Service', 'Brand Membership', 'Ads Service', 'Swam ERP', 'Livestream Management', 'Affiliate Marketing Solution Management', 'Payment Service Provider', 'Migoo']
+
+================================================================================
+API v2.order.get_order_detail (api_id=557)
+path=/api/v2/order/get_order_detail url=https://partner.shopeemobile.com/api/v2/order/get_order_detail method=2 (2=GET,1=POST) rate_limit=[0,0,0]
+REQ: order_sn_list(string,True), request_order_status_pending(boolean,False), response_optional_fields(string,False)
+RESP params: request_id, error, message, response, warning
+api_permission: ['ERP System', 'Seller In House System', 'Order Management', 'Accounting And Finance', 'Customer Service', 'Brand Membership', 'Ads Service', 'Swam ERP', 'Livestream Management', 'Affiliate Marketing Solution Management', 'Payment Service Provider', 'Migoo']
+
+================================================================================
+API v2.product.get_model_list (api_id=618)
+path=/api/v2/product/get_model_list url=https://partner.shopeemobile.com/api/v2/product/get_model_list method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: item_id(int64,True)
+RESP params: message, warning, request_id, response, error
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Accounting And Finance', 'Customer Service', 'Customized APP', 'Ads Service', 'Swam ERP', 'Livestream Management', 'Ads Facil', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.product.get_variations (api_id=1981)
+path=/api/v2/product/get_variation_tree url=https://partner.shopeemobile.com/api/v2/product/get_variation_tree method=2 (2=GET,1=POST) rate_limit=
+REQ: category_id(int,True)
+RESP params: error, message, warning, request_id, data
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Swam ERP', 'Migoo']
+
+================================================================================
+API v2.product.update_item (api_id=617)
+path=/api/v2/product/update_item url=https://partner.shopeemobile.com/api/v2/product/update_item method=1 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: description(string,False), weight(float,False), pre_order(object,False), item_name(string,False), attribute_list(object[],False), image(object,False), item_sku(string,False), item_status(string,False), wholesale(object[],False), item_id(int64,True), category_id(int32,False), dimension(object,False), condition(string,False), video_upload_id(string[],False), brand(object,False), item_dangerous(int32,False), tax_info(object,False), complaint_policy(object,False), description_info(object,False), description_type(string,False), gtin_code(string,False), ds_cat_rcmd_id(string,False), promotion_images(object,False), compatibility_info(object,False), scheduled_publish_time(timestamp,False), authorised_brand_id(int64,False), size_chart_info(object,False), certification_info(object,False), purchase_limit_info(object,False), medicine_id(int64,False), is_bcrs(boolean,False), bcrs_setting(object,False)
+RESP params: message, warning, request_id, response, error
+RESP sample keys: ['description', 'weight', 'pre_order', 'item_name', 'item_status', 'images', 'logistic_info', 'item_id', 'category_id', 'dimension', 'condition', 'brand', 'item_dangerous', 'complaint_policy', 'description_info', 'description_type']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Migoo']
+
+================================================================================
+API v2.product.update_price (api_id=651)
+path=/api/v2/product/update_price url=https://partner.shopeemobile.com/api/v2/product/update_price method=1 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: item_id(int64,True), price_list(object[],True)
+RESP params: error, message, warning, request_id, response
+RESP sample keys: ['failure_list', 'success_list']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Migoo']
+
+================================================================================
+API v2.product.update_stock (api_id=652)
+path=/api/v2/product/update_stock url=https://partner.shopeemobile.com/api/v2/product/update_stock method=1 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: item_id(int64,True), stock_list(object[],True)
+RESP params: error, message, warning, request_id, response
+RESP sample keys: ['failure_list', 'success_list']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Migoo']
+
+================================================================================
+API v2.order.get_shipment_list (api_id=543)
+path=/api/v2/order/get_shipment_list url=https://partner.shopeemobile.com/api/v2/order/get_shipment_list method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: cursor(string,False), page_size(int32,True)
+RESP params: error, message, response, request_id
+RESP sample keys: ['order_list', 'more', 'next_cursor']
+  order_list[0] keys: ['order_sn', 'package_number']
+api_permission: ['ERP System', 'Seller In House System', 'Order Management', 'Swam ERP']
+
+================================================================================
+API v2.logistics.get_tracking_info (api_id=551)
+path=/api/v2/logistics/get_tracking_info url=https://partner.shopeemobile.com/api/v2/logistics/get_tracking_info method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: order_sn(string,True), package_number(string,False)
+RESP params: request_id, error, message, response
+RESP sample keys: ['order_sn', 'package_number', 'logistics_status', 'tracking_info', 'collection_pin_code', 'reversed_tracking_number', 'reversed_courier_name', 'reversed_tracking_info']
+  tracking_info[0] keys: ['update_time', 'description', 'logistics_status', 'return_code']
+api_permission: ['ERP System', 'Seller In House System', 'Order Management', 'Customer Service', 'Swam ERP', 'Migoo']
+
+================================================================================
+API v2.logistics.get_tracking_number (api_id=552)
+path=/api/v2/logistics/get_tracking_number url=https://partner.shopeemobile.com/api/v2/logistics/get_tracking_number method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: order_sn(string,True), package_number(string,False), response_optional_fields(string,False)
+RESP params: request_id, error, message, response
+RESP sample keys: ['tracking_number', 'first_mile_tracking_number']
+api_permission: ['ERP System', 'Seller In House System', 'Order Management', 'Customer Service', 'Swam ERP']
+
+================================================================================
+API v2.logistics.get_channel_list (api_id=559)
+path=/api/v2/logistics/get_channel_list url=https://partner.shopeemobile.com/api/v2/logistics/get_channel_list method=2 (2=GET,1=POST) rate_limit=[0, 0, 0]
+REQ: (none / common only)
+RESP params: error, message, response
+RESP sample keys: ['logistics_channel_list']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Swam ERP', 'Migoo']
+
+================================================================================
+API v2.push.set_app_push_config (api_id=1542)
+path=/api/v2/push/set_app_push_config url=https://partner.shopeemobile.com/api/v2/push/set_app_push_config method=1 (2=GET,1=POST) rate_limit=
+REQ: callback_url(string,False), set_push_config_on(int[],False), set_push_config_off(int[],False), blocked_shop_id_list(int[],False)
+RESP params: request_id, error, message, response
+RESP sample keys: ['result']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Accounting And Finance', 'Marketing', 'Customer Service', 'Brand Membership', 'Customized APP', 'Ads Service', 'Consignment Service System', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.push.get_app_push_config (api_id=1543)
+path=/api/v2/push/get_app_push_config url=https://partner.shopeemobile.com/api/v2/push/get_app_push_config method=2 (2=GET,1=POST) rate_limit=
+REQ: (none / common only)
+RESP params: request_id, error, message, response
+RESP sample keys: ['callback_url', 'live_push_status', 'suspended_time', 'blocked_shop_id', 'push_config_on_list', 'push_config_off_list']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Accounting And Finance', 'Marketing', 'Customer Service', 'Brand Membership', 'Customized APP', 'Ads Service', 'Consignment Service System', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.push.get_lost_push_message (api_id=1867)
+path=/api/v2/push/get_lost_push_message url=https://partner.shopeemobile.com/api/v2/push/get_lost_push_message method=2 (2=GET,1=POST) rate_limit=
+REQ: (none / common only)
+RESP params: error, message, warning, request_id, response
+RESP sample keys: ['push_message_list', 'has_next_page', 'last_message_id']
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Accounting And Finance', 'Marketing', 'Customer Service', 'Brand Membership', 'Customized APP', 'Ads Service', 'Consignment Service System', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
+================================================================================
+API v2.push.confirm_consumed_lost_push_message (api_id=1869)
+path=/api/v2/push/confirm_consumed_lost_push_message url=https://partner.shopeemobile.com/api/v2/push/confirm_consumed_lost_push_message method=1 (2=GET,1=POST) rate_limit=
+REQ: last_message_id(int,True)
+RESP params: error, message, warning, request_id
+api_permission: ['ERP System', 'Seller In House System', 'Product Management', 'Order Management', 'Accounting And Finance', 'Marketing', 'Customer Service', 'Brand Membership', 'Customized APP', 'Ads Service', 'Consignment Service System', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+

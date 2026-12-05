@@ -54,3 +54,27 @@ https://open.shopee.com/opservice/api/v1/developer_guide/detail?document_id=20&l
 
 - 上述内容版权归 Shopee；仅作本地集成调研证据。
 - 文档中出现的 token/shop_id/code 等均为官方示例占位值，**非真实数据**。
+
+## P2-001（Shopee 台湾站研究）新增抓取
+
+| 文件 | 来源 | 主题 |
+|---|---|---|
+| `guide_zh_732.json/.txt` | document_id=732 | **TW New Developer Audit**（台湾新开发者三阶段审核资格） |
+| `guide_zh_646.json/.txt` | document_id=646 | **TW Developer Screening**（TW 年度资安调查；引用资料保护政策 §10.6/§10.2 的 90 天规则） |
+| `api_id_618.json` | api_id=618 | v2.product.get_model_list（SKU/型号，样例币种 TWD） |
+| `api_id_1981.json` | api_id=1981 | v2.product.get_variations（变体树，path=get_variation_tree） |
+| `api_id_617.json` | api_id=617 | v2.product.update_item |
+| `api_id_651.json` | api_id=651 | v2.product.update_price |
+| `api_id_652.json` | api_id=652 | v2.product.update_stock |
+| `api_id_543.json` | api_id=543 | v2.order.get_shipment_list |
+| `api_id_551.json` | api_id=551 | v2.logistics.get_tracking_info |
+| `api_id_552.json` | api_id=552 | v2.logistics.get_tracking_number |
+| `api_id_559.json` | api_id=559 | v2.logistics.get_channel_list |
+| `api_id_1542.json` | api_id=1542 | v2.push.set_app_push_config |
+| `api_id_1543.json` | api_id=1543 | v2.push.get_app_push_config |
+| `api_id_1867.json` | api_id=1867 | v2.push.get_lost_push_message |
+| `api_id_1869.json` | api_id=1869 | v2.push.confirm_consumed_lost_push_message |
+| `api_summary_tw.txt` | 汇总 | 上述 API 的参数/响应结构/权限摘要 |
+| `summarize_api_tw.py` | 脚本 | 生成 `api_summary_tw.txt` |
+
+> 未成功抓取（记录为 UNVERIFIED）：`developer_guide/document_id=32`（Data Protection Policy 全文，接口超时）、`document_id=18`（Push Mechanism，超时）、`document_id=24`（Service Partner Program，超时）；`web_fetch https://open.shopee.com/developer-guide/32` 与 `https://shopee.tw/privacy` 均 fetch failed。详见 [`docs/SHOPEE_TW_ACCESS_RESEARCH.md`](../../docs/SHOPEE_TW_ACCESS_RESEARCH.md) §D.4 / §E。
