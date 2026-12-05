@@ -124,3 +124,9 @@ class AuditResult(str, enum.Enum):
     SUCCESS = "success"
     FAILURE = "failure"
     DENIED = "denied"
+
+
+class PIIStatus(str, enum.Enum):
+    ACTIVE = "active"
+    DEIDENTIFIED = "deidentified"
+    PURGED = "purged"

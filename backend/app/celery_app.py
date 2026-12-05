@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from celery import Celery
+from celery.schedules import crontab
 
 from app.core.config import get_settings
 
@@ -30,6 +31,14 @@ celery_app.conf.update(
     broker_connection_retry_on_startup=True,
 )
 
+# 定时任务（Celery Beat）。真实运行需启用 beat + worker（本机无 Redis/Worker，NOT VERIFIED）。
+celery_app.conf.beat_schedule = {
+    "pii-cleanup-daily": {
+        "task": "app.tasks.pii_cleanup",
+        "schedule": crontab(hour=3, minute=0),
+    },
+}
+
 
 @celery_app.task(name="app.tasks.ping", bind=True, max_retries=0)
 def ping_task(self) -> dict:  # noqa: ANN001
@@ -46,3 +55,7 @@ def ping_task(self) -> dict:  # noqa: ANN001
         "hostname": socket.gethostname(),
         "pid": os.getpid(),
     }
+
+
+# 注册 PII 清理任务与 beat（导入即注册到 celery_app）
+from app.tasks import pii_cleanup  # noqa: E402,F401

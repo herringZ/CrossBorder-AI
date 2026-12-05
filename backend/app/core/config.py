@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     # --- 健康检查 ---
     health_check_timeout: float = 2.0
 
+    # --- 台湾站 PII 合规（P2-002）---
+    # 买家 PII 保留天数（自采集/订单完成起）；到期删除或去标识化。
+    pii_retention_days: int = 90
+    # 到期处理模式：deidentify（永久去标识化）或 purge（清除）。
+    pii_cleanup_mode: str = "deidentify"
+    pii_cleanup_batch_size: int = 500
+
     # --- 安全 / 加密（必须由环境变量注入，不硬编码；repr 隐藏值防日志泄漏）---
     # 平台 Token 对称加密主密钥（Fernet key 或任意口令，内部会规范化）。
     credential_encryption_key: str | None = Field(default=None, repr=False)

@@ -176,6 +176,14 @@ flowchart LR
 - **安全点**：state 只存 HMAC 哈希/绑定会话/一次性/有效期；redirect 白名单 fail-closed；code 双层去重（state 单次 + code 幂等）；PKCE 官方未明确→**待验证，默认关闭**；Token 加密落库、不进日志/提示/MCP；刷新轮换 + 指数退避 + 告警占位。
 - 详见 [`SHOPEE_INTEGRATION.md`](SHOPEE_INTEGRATION.md) §39–§45、[`SECURITY.md`](SECURITY.md) §9。
 
+## 3.5 台湾站 PII 合规（P2-002）
+
+- 模型：`app/models/pii.py::OrderBuyerPII`（买家 PII 独立表，PII 列 `EncryptedString` 加密；`retention_expire_at`/`status`）。
+- 服务：`app/services/pii_service.py`（加密读取、脱敏、访问控制+审计、导出/删除、到期清理）；Repository：`app/repositories/pii.py`。
+- 定时：Celery Beat `app.tasks.pii_cleanup`（每日 03:00）到期删除/永久去标识化。
+- 迁移：`0005_buyer_pii`。
+- 约束：不持久化含 PII 的物流标签；90 天仅作用于 PII，不连带删除订单业务数据（官方原文适用范围 **NOT VERIFIED**，见 [`SHOPEE_TW_DATA_PROTECTION.md`](SHOPEE_TW_DATA_PROTECTION.md)）。
+
 ## 4. 运行拓扑（Docker Compose）
 
 | 服务 | 镜像 | 作用 | 端口 |
@@ -215,6 +223,7 @@ flowchart LR
 - ✅ 领域模型与多租户隔离（T006）→ 见 [`DATABASE.md`](DATABASE.md)。
 - ✅ 统一认证中间件与多租户隔离 403（P1-003，见 §3.3）。
 - ✅ 审计日志与审批流（P1-005，见 §3.4）。
+- ✅ 台湾站 PII 合规（P2-002，见 §3.5）。
 - MCP Server 接入与工具注册（T002，由 DSH Agent 主笔）。
 - Shopee 同步引擎与 OAuth（Platform Agent）：OAuth 安全层已落地于 `platform/crossborder_oauth/`（P1-006，见 §3.5）；HTTP 回调路由接线与同步引擎待后续。
 - Service 层业务实现（订单/商品同步、店铺管理）——阶段 0 不实现。

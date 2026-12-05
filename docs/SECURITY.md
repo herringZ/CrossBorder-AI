@@ -1,6 +1,6 @@
 # CrossBorder AI · 安全设计（SECURITY）
 
-> 状态：阶段 0 **T006** 定稿；Phase1 **P1-003** 增补统一认证中间件与多租户 403；**P1-004** 增补密钥管理（启动 fail-closed、密钥轮换、日志脱敏与防泄漏）；**P1-005** 增补独立审计日志与审批流；**P1-006** 增补 OAuth 安全（state 一次性/绑定会话、redirect 白名单、code 一次性、PKCE 核实、Token 防泄漏与刷新轮换）。涵盖凭证加密、密钥管理、审计、认证/授权、多租户权限校验、审批、OAuth 安全。
+> 状态：阶段 0 **T006** 定稿；Phase1 **P1-003** 增补统一认证中间件与多租户 403；**P1-004** 增补密钥管理（启动 fail-closed、密钥轮换、日志脱敏与防泄漏）；**P1-005** 增补独立审计日志与审批流；**P1-006** 增补 OAuth 安全（state 一次性/绑定会话、redirect 白名单、code 一次性、PKCE 核实、Token 防泄漏与刷新轮换）。涵盖凭证加密、密钥管理、审计、认证/授权、多租户权限校验、审批、OAuth 安全。**P2-002** 增补台湾站买家 PII 合规（详见 [`SHOPEE_TW_DATA_PROTECTION.md`](SHOPEE_TW_DATA_PROTECTION.md)）。
 > 唯一权威规则来源：[`PROJECT_BRIEF.md`](PROJECT_BRIEF.md)。
 
 ## 1. 安全目标（对应 Brief 第五节）
@@ -112,6 +112,18 @@
 - `AuditMixin` 为关键表注入：`created_at`、`updated_at`、`created_by_user_id`、`updated_by_user_id`（FK→users，`ON DELETE SET NULL`）。
 - 覆盖：organizations、organization_members、licenses、license_activations、stores、platform_accounts、platform_credentials、oauth_states、sync_jobs、sync_cursors、agent_tasks。
 
+### 6.4 台湾站买家 PII 合规（P2-002）
+
+- 位置：模型 `app/models/pii.py::OrderBuyerPII`；服务 `app/services/pii_service.py`；任务 `app/tasks/pii_cleanup.py`；迁移 `0005_buyer_pii`；专项文档 [`SHOPEE_TW_DATA_PROTECTION.md`](SHOPEE_TW_DATA_PROTECTION.md)。
+- **独立存储 + 加密**：买家姓名/电话/地址独立表 `order_buyer_pii`，均 `EncryptedString` 加密落库（库内密文）；`encryption_key_version` 支持轮换。
+- **保留期限**：`retention_expire_at = collected_at + PII_RETENTION_DAYS(默认90)`；到期由 `PiiRetentionService` 删除或永久去标识化（`deidentify`/`purge`），Celery Beat `app.tasks.pii_cleanup` 每日执行。
+  - ⚠️ **90 天规则适用范围未核实**：按“仅 PII、非全部订单业务数据”谨慎实现；必须由官方台湾开发者指南原文确认（见 P2-002 文档 §1，NOT VERIFIED）。
+- **不持久化物流标签**：`forbidden_label_columns()` 巡检禁止标签/面单字段；标签只在内存生成，不落库/日志/响应。
+- **访问控制 + 审计**：经 `PiiService` + `TenantScopedRepository` 强制租户隔离；跨租户 `get_by_id` → 403；每次 read/export/delete/denied 写 `audit_logs`（不含 PII 明文）。
+- **脱敏**：`mask_name/mask_phone/mask_address`。
+- **数据主体权利**：`export_subject_pii`（导出）、`delete_subject_pii`（删除并置 purged）。
+- 状态：机制已实现并以合成数据单测验证；真实 PII 处理/真实清洗/真实 MySQL/Celery 触发 **NOT VERIFIED**（无凭证/Sandbox/Docker）。
+
 ## 7. 传输 / 会话 / 容器
 
 - 生产强制 HTTPS（反代终止 TLS）；Cookie `HttpOnly/Secure/SameSite`。
@@ -140,6 +152,11 @@
 | 密钥经环境变量注入、缺失 fail-closed | **已实现**（缺 key 抛 `EncryptionError` / 认证 401） |
 | RS256 / 完整 JWT 库支持 | **未实现**（需引入 PyJWT，交环境任务；Phase1 维持 HS256） |
 | 独立审计日志表 / 审批流 API（P1-005） | **已实现并验证**（pytest `test_audit_approval.py`） |
+| PII 独立表 + 加密落库（库内密文/ORM 明文） | **已验证**（pytest `test_pii_compliance.py`） |
+| PII 脱敏 / 访问控制（跨租户 403）/ 审计 | **已验证**（pytest） |
+| 90 天到期清理/去标识化（合成数据） | **已验证逻辑**；真实定时运行 **NOT VERIFIED** |
+| 不持久化物流标签（巡检测试） | **已验证**（无标签字段） |
+| 90 天规则官方原文适用范围 | **NOT VERIFIED**（官方 SPA 抓不到正文，须回填官方 URL） |
 | 真实 MySQL 8 加密列落库 | **未验证**（本机无 MySQL，见迁移说明） |
 
 ## 9. OAuth 安全加固（P1-006，实现）

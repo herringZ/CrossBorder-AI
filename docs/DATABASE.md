@@ -1,13 +1,13 @@
 # CrossBorder AI · 数据库设计（DATABASE）
 
-> 状态：阶段 0 **T006 定稿**（Backend 主笔）。核心领域模型已落到 `backend/app/models/` 与 Alembic 迁移 `0002_core_domain_models`；**P1-004** 追加 `0003_encryption_key_version`（加密密钥版本，支持轮换）；**P1-005** 追加 `0004_audit_approval`（审计日志 + 审批流）。
+> 状态：阶段 0 **T006 定稿**（Backend 主笔）。核心领域模型已落到 `backend/app/models/` 与 Alembic 迁移 `0002_core_domain_models`；**P1-004** 追加 `0003_encryption_key_version`（加密密钥版本，支持轮换）；**P1-005** 追加 `0004_audit_approval`（审计日志 + 审批流）；**P2-002** 追加 `0005_buyer_pii`（台湾站买家 PII 独立表）。
 > 唯一权威规则来源：[`PROJECT_BRIEF.md`](PROJECT_BRIEF.md)。
 
 ## 1. 技术选型
 
 - 数据库：**MySQL 8.0**，字符集 `utf8mb4` / 排序 `utf8mb4_unicode_ci`。
 - ORM：**SQLAlchemy 2.x**（`DeclarativeBase` + `Mapped[]` / `mapped_column`）。
-- 迁移：**Alembic**（`backend/alembic`）。基线 `0001_baseline` → 核心模型 `0002_core_domain_models` → 密钥版本 `0003_encryption_key_version` → 审计/审批 `0004_audit_approval`。
+- 迁移：**Alembic**（`backend/alembic`）。基线 `0001_baseline` → 核心模型 `0002_core_domain_models` → 密钥版本 `0003_encryption_key_version` → 审计/审批 `0004_audit_approval` → 买家 PII `0005_buyer_pii`。
 - 驱动：**PyMySQL**；会话：同步 Engine + `sessionmaker` + `get_db`。
 
 ## 2. 设计原则
@@ -39,6 +39,8 @@ erDiagram
     Organization ||--o{ ApprovalRequest : "approvals"
     User ||--o{ AuditLog : "actor"
     User ||--o{ ApprovalRequest : "requested/decided"
+    Organization ||--o{ OrderBuyerPII : "buyer pii"
+    Store ||--o{ OrderBuyerPII : "order pii"
 
     User {
         bigint id PK
@@ -158,9 +160,23 @@ erDiagram
         text reason
         json payload
     }
+    OrderBuyerPII {
+        bigint id PK
+        bigint organization_id FK
+        bigint store_id FK
+        varchar external_order_id
+        varchar region
+        text buyer_name "ENCRYPTED"
+        text buyer_phone "ENCRYPTED"
+        text buyer_address "ENCRYPTED"
+        varchar status
+        datetime collected_at
+        datetime retention_expire_at
+        datetime deidentified_at
+    }
 ```
 
-## 4. 表字典（14 张）
+## 4. 表字典（15 张）
 
 > 全部 `id BIGINT AUTO_INCREMENT PK`；所有时间列为 `DATETIME`（`created_at/updated_at` 由 DB `CURRENT_TIMESTAMP` 填充）。
 
@@ -180,6 +196,7 @@ erDiagram
 | 12 | `agent_tasks` | 是 | `task_type`；`status`；`requires_approval`；`payload/result` JSON；`requested_by_user_id/approved_by_user_id/approved_at`；`error_message` |
 | 13 | `audit_logs` | 组织可空 | 独立审计事件（不可变）：`organization_id`(可空)、`actor_user_id`、`action`、`object_type/object_id`、`result`(success/failure/denied)、`detail` JSON（**脱敏**）、`ip_address/user_agent/trace_id`、`created_at`；索引 (organization_id,created_at)、(object_type,object_id) |
 | 14 | `approval_requests` | 是 | 敏感操作审批：`action`、`object_type/object_id`、`status`(pending/approved/rejected/cancelled)、`requested_by_user_id`、`decided_by_user_id`、`requested_at/decided_at/expires_at`、`reason`、`payload` JSON（**脱敏**）；索引 (organization_id,status) |
+| 15 | `order_buyer_pii` | 是 | 台湾站买家 PII（独立表）：`store_id`、`external_order_id`、`region`、`buyer_name/buyer_phone/buyer_address`（**加密**）、`status`(active/deidentified/purged)、`collected_at`、`retention_expire_at`、`deidentified_at`、`encryption_key_version`；唯一 (organization_id,store_id,external_order_id)；索引 (status,retention_expire_at) |
 
 ### 枚举取值（应用层校验，库内 VARCHAR）
 - `organization_status`: active / suspended
@@ -192,6 +209,7 @@ erDiagram
 - `license_status`: active / expired / revoked；`activation_status`: active / revoked
 - `approval_status`: pending / approved / rejected / cancelled
 - `audit_result`: success / failure / denied
+- `pii_status`: active / deidentified / purged
 - `sync_resource`: shop / products / orders；`sync_job_type`: full / incremental；`sync_job_status`: pending/running/succeeded/failed/cancelled
 - `agent_task_status`: pending / awaiting_approval / approved / rejected / running / succeeded / failed / cancelled
 
@@ -212,6 +230,7 @@ erDiagram
 |---|---|---|
 | `secret_value` | platform_credentials | `EncryptedString`（Fernet/MultiFernet，密钥 `CREDENTIAL_ENCRYPTION_KEY`；版本见 `encryption_key_version`） |
 | `code_verifier` | oauth_states | `EncryptedString`（同上，含 `encryption_key_version`） |
+| `buyer_name` / `buyer_phone` / `buyer_address` | order_buyer_pii | `EncryptedString`（PII 加密；到期清空/去标识） |
 | `code_hash` | licenses | HMAC-SHA256(code, `LICENSE_CODE_PEPPER`)，不可逆 |
 | `machine_fingerprint_hash` | license_activations | 只存 Hash |
 | `state_token_hash` | oauth_states | 只存 Hash |
@@ -220,13 +239,13 @@ erDiagram
 
 ```bash
 # backend/ 目录
-alembic -c alembic.ini upgrade head     # 0001 -> 0002 -> 0003 -> 0004
+alembic -c alembic.ini upgrade head     # 0001 -> 0002 -> 0003 -> 0004 -> 0005
 alembic -c alembic.ini downgrade base   # 回滚
 alembic -c alembic.ini check            # 校验模型与迁移是否一致
 ```
 
 实测（阶段 0/Phase1，SQLite 作为 DDL 执行替身 + MySQL 离线 DDL 校验）：
-- `alembic upgrade head` → exit 0，生成 12 张业务表 + `alembic_version`；P1-004 追加 `0003` 给 `platform_credentials` / `oauth_states` 增列 `encryption_key_version`；P1-005 追加 `0004` 建 `audit_logs` / `approval_requests`；
+- `alembic upgrade head` → exit 0，生成 12 张业务表 + `alembic_version`；P1-004 追加 `0003` 给 `platform_credentials` / `oauth_states` 增列 `encryption_key_version`；P1-005 追加 `0004` 建 `audit_logs` / `approval_requests`；P2-002 追加 `0005` 建 `order_buyer_pii`（台湾站买家 PII，PII 列加密）；
 - `alembic check` → "No new upgrade operations detected"（模型与迁移一致）；
 - `alembic downgrade base` → exit 0，仅余 `alembic_version`；
 - `alembic upgrade head --sql`（MySQL 方言）→ `BIGINT AUTO_INCREMENT`、`VARCHAR(32)`、`DEFAULT CURRENT_TIMESTAMP`，以及 `ALTER TABLE ... ADD COLUMN encryption_key_version INTEGER NOT NULL DEFAULT '1'` 的合法 MySQL 8 DDL。

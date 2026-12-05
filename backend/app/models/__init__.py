@@ -20,6 +20,7 @@ from app.models.enums import (
     MemberStatus,
     OAuthStateStatus,
     OrganizationStatus,
+    PIIStatus,
     Platform,
     StoreStatus,
     SyncJobStatus,
@@ -29,6 +30,7 @@ from app.models.enums import (
 from app.models.license import License, LicenseActivation
 from app.models.oauth import OAuthState
 from app.models.organization import Organization, OrganizationMember
+from app.models.pii import OrderBuyerPII
 from app.models.platform import PlatformAccount, PlatformCredential
 from app.models.store import Store
 from app.models.sync import SyncCursor, SyncJob
@@ -49,6 +51,7 @@ __all__ = [
     "AgentTask",
     "AuditLog",
     "ApprovalRequest",
+    "OrderBuyerPII",
     # enums
     "OrganizationStatus",
     "MemberRole",
@@ -67,4 +70,5 @@ __all__ = [
     "AgentTaskStatus",
     "ApprovalStatus",
     "AuditResult",
+    "PIIStatus",
 ]
