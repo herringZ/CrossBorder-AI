@@ -1,0 +1,174 @@
+name: infra-integration
+
+# P2-003：真实基础设施 CI 骨架（ubuntu runner + MySQL8 + Redis7）
+# 说明：本工作流需在 GitHub Actions（真 runner）运行才真正生效；本机无 Docker/远端 runner，
+#       仅在本地做 YAML/结构静态校验。NOT VERIFIED（见 docs/P2_INFRA_CI.md）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop]
+    paths:
+      - "backend/**"
+      - "alembic/**"
+      - "docker-compose.yml"
+      - ".github/workflows/infra-integration.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "alembic/**"
+      - "docker-compose.yml"
+      - ".github/workflows/infra-integration.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONPATH: ${{ github.workspace }}/backend
+  APP_ENV: development
+  DATABASE_URL: mysql+pymysql://crossborder:crossborder@127.0.0.1:3306/crossborder?charset=utf8mb4
+  REDIS_URL: redis://127.0.0.1:6379/0
+  CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+  CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+  # 密钥通过 GitHub Secrets 注入（仓库 Settings → Secrets and variables → Actions）
+  CREDENTIAL_ENCRYPTION_KEY: ${{ secrets.CI_CREDENTIAL_ENCRYPTION_KEY }}
+  LICENSE_CODE_PEPPER: ${{ secrets.CI_LICENSE_CODE_PEPPER }}
+  AUTH_JWT_SECRET: ${{ secrets.CI_AUTH_JWT_SECRET }}
+  SECURITY_CONFIG_STRICT: "true"
+
+jobs:
+  infra:
+    name: infra-integration (MySQL8 + Redis7 + Backend + Worker)
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: crossborder
+          MYSQL_USER: crossborder
+          MYSQL_PASSWORD: crossborder
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=30
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install redis-tools (redis-cli)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-tools
+
+      - name: Install Python deps (locked, with constraints)
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c constraints.txt -r requirements-dev.txt
+          python -m pip check
+          python -c "import sys,fastapi,sqlalchemy,pymysql,redis,celery; print('python', sys.version.split()[0])"
+
+      - name: Wait for MySQL & Redis healthy
+        run: python scripts/ci/wait_services.py
+
+      - name: Alembic upgrade head on REAL MySQL 8
+        working-directory: backend
+        run: |
+          python -m alembic -c alembic.ini upgrade head
+          python -m alembic -c alembic.ini current
+          python ../scripts/ci/verify_mysql_tables.py
+
+      - name: Start backend and assert /health/live
+        working-directory: backend
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/backend.log 2>&1 &
+          echo $! > /tmp/backend.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/health/live >/dev/null 2>&1; then
+              echo "health/live ok"; break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/health/live
+
+      - name: Redis PING (redis-cli)
+        run: redis-cli -h 127.0.0.1 -p 6379 ping | tee /tmp/redis-ping.txt && grep -q PONG /tmp/redis-ping.txt
+
+      - name: Start Celery worker and run a real async task
+        working-directory: backend
+        run: |
+          nohup celery -A app.celery_app.celery_app worker --loglevel=info --pool=solo > /tmp/worker.log 2>&1 &
+          echo $! > /tmp/worker.pid
+          python ../scripts/ci/wait_worker.py
+          python ../scripts/ci/run_celery_task.py
+
+      - name: Assert /health all checks ok (db+redis+worker)
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /tmp/health.json -w "%{http_code}" http://127.0.0.1:8000/health || true)
+            if [ "$code" = "200" ]; then
+              echo "health 200"; cat /tmp/health.json; echo; exit 0
+            fi
+            sleep 1
+          done
+          echo "health not 200"; cat /tmp/health.json || true
+          echo '---- backend.log ----'; tail -n 100 /tmp/backend.log || true
+          exit 1
+
+      - name: Assert Token encrypted at rest on real MySQL
+        working-directory: backend
+        run: python ../scripts/ci/check_encryption.py
+
+      - name: Redis multi-instance OAuth code dedup (SET NX)
+        working-directory: backend
+        run: python ../scripts/ci/check_redis_dedup.py
+
+      - name: Multi-tenant isolation pytest
+        working-directory: backend
+        run: python -m pytest tests/test_tenant_isolation.py -q
+
+      - name: Fail-closed when production secrets missing (non-zero exit)
+        working-directory: backend
+        env:
+          APP_ENV: production
+        run: bash ../scripts/ci/assert_failclosed.sh
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          echo '==== backend.log ===='; tail -n 150 /tmp/backend.log || true
+          echo '==== worker.log ===='; tail -n 150 /tmp/worker.log || true
+
+      - name: Stop background processes
+        if: always()
+        run: |
+          if [ -f /tmp/backend.pid ]; then kill "$(cat /tmp/backend.pid)" 2>/dev/null || true; fi
+          if [ -f /tmp/worker.pid ]; then kill "$(cat /tmp/worker.pid)" 2>/dev/null || true; fi
