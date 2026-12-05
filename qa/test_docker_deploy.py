@@ -92,9 +92,14 @@ def test_env_example_documents_required_secrets() -> None:
         assert key in text, f".env.example 缺少 {key}"
 
 
-def test_compose_no_hardcoded_secrets_and_references_env_file() -> None:
-    """compose 不得硬编码密钥；应通过 env_file 注入 .env（部署者提供真实密钥）。"""
+def test_compose_requires_security_secrets_failfast() -> None:
+    """Phase1 DEP-1 修复校验：compose 必须以 `${VAR:?...}` 显式声明三个必需密钥，
+    缺失时 `docker compose config/up` 直接 fail-fast（而非静默缺省导致后端启动崩溃）。"""
     text = _compose_text()
-    for secret_key in ("CREDENTIAL_ENCRYPTION_KEY", "LICENSE_CODE_PEPPER", "AUTH_JWT_SECRET"):
-        assert secret_key not in text, f"compose 不应硬编码 {secret_key}"
+    for key in ("CREDENTIAL_ENCRYPTION_KEY", "LICENSE_CODE_PEPPER", "AUTH_JWT_SECRET"):
+        assert f'{key}: "${{{key}:?' in text, f"compose 缺少 {key} 的 fail-fast 引用"
     assert ".env" in text, "compose 应引用 .env 注入密钥"
+    # 不得硬编码真实密钥值/占位明文
+    assert "change-me-fernet-key" not in text
+    assert "change-me-license-pepper" not in text
+    assert "change-me-jwt-secret" not in text
