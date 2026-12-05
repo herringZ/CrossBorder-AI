@@ -1,0 +1,138 @@
+# CrossBorder AI — Web SaaS 原型（frontend/）
+
+> 阶段 0 · 任务 **T007**（Frontend Agent 交付）
+> 规则来源：[`docs/PROJECT_BRIEF.md`](../docs/PROJECT_BRIEF.md) / [`docs/PRD.md`](../docs/PRD.md)。
+
+面向跨境电商卖家的 AI 运营工作台的 **Web 前端原型**。本阶段仅交付「信息架构 + 关键页面原型 + 可运行工程骨架」，**不接入真实后端 / Shopee API**，页面内数据均为 `Mock` 示例。
+
+---
+
+## 一、技术选型与取舍
+
+| 方案 | 取舍 |
+|---|---|
+| ✅ **可运行 React + TS + Vite 脚手架 + Ant Design 5**（本次采用） | 能真实执行 `npm i && npm run build` 验证工程可编译；复用成熟组件，避免过度设计；为后续接入真实 API 打骨架 |
+| ⬜ 纯静态高保真设计稿 | 无法验证工程可编译，后续仍需重搭工程 |
+
+- React 18 + TypeScript 5 + Vite 5
+- UI：**Ant Design 5**（Table / Card / Statistic / Steps / Drawer / Form / Tabs / Tree 等）
+- 路由：react-router-dom 6
+- 图标：@ant-design/icons
+- 未引入状态管理库（阶段 0 无跨页共享状态需求，保持轻量）
+
+---
+
+## 二、页面信息架构（IA）
+
+```
+CrossBorder AI（Web SaaS）
+├─ 运营总览 /overview           ✅ 已实现
+│   ├─ 关键指标卡片（店铺数/今日订单/待审批/运行中任务）
+│   ├─ 店铺同步状态
+│   ├─ 店铺数据健康度
+│   ├─ 最近 Agent 任务
+│   └─ 待审批事项
+├─ 店铺管理 /stores             ✅ 已实现
+│   ├─ 店铺列表（授权状态 / Token 到期 / 最近同步）
+│   ├─ 新增 / 重新授权（Shopee OAuth 流程 Steps）
+│   └─ 店铺详情抽屉
+├─ 商品管理 /products           ○ 占位（依赖 T004 商品 API）
+├─ 订单管理 /orders             ○ 占位（依赖 T004 订单 API）
+├─ Agent 任务 /agent-tasks      ○ 占位（依赖 MCP / Service 层）
+├─ 审批中心 /approvals          ○ 占位（PRD 明确不实现完整审批工作流 UI）
+├─ 系统
+│   ├─ 产品信息架构 /architecture ✅ 已实现（IA 树 + 菜单结构表 + 设计取舍）
+│   └─ 系统设置 /settings        ○ 占位（组织/成员/凭据）
+└─ 独立页（无左侧菜单）
+    ├─ 登录 /login               ✅ 已实现
+    └─ 激活 /activate            ✅ 已实现
+```
+
+> 说明：`○ 占位` 页面用于呈现完整信息架构，内容为占位提示，不是已实现功能。
+
+## 三、菜单结构
+
+主框架为「左侧可折叠菜单 + 顶部面包屑/通知/用户区 + 内容卡片区」；登录/激活为全屏独立页。菜单项与路由一一对应：
+
+| 路由 | 菜单分组 | 状态 | 说明 |
+|---|---|---|---|
+| `/overview` | 主菜单 | 已实现 | 运营总览 |
+| `/stores` | 主菜单 | 已实现 | 店铺管理 |
+| `/products` | 主菜单 | 占位 | 商品管理 |
+| `/orders` | 主菜单 | 占位 | 订单管理 |
+| `/agent-tasks` | 主菜单 | 占位 | Agent 任务 |
+| `/approvals` | 主菜单 | 占位 | 审批中心 |
+| `/architecture` | 系统 | 已实现 | 产品信息架构 |
+| `/settings` | 系统 | 占位 | 系统设置 |
+| `/login` | 独立页 | 已实现 | 登录原型 |
+| `/activate` | 独立页 | 已实现 | 激活原型 |
+
+---
+
+## 四、目录结构
+
+```
+frontend/
+├─ index.html
+├─ package.json
+├─ tsconfig.json
+├─ vite.config.ts
+├─ .gitignore
+└─ src/
+   ├─ main.tsx              # 入口：ConfigProvider(zhCN,主题) + Router
+   ├─ App.tsx               # 路由表
+   ├─ theme.ts              # AntD 主题 token
+   ├─ styles.css            # 全局与登录/激活背景样式
+   ├─ types.ts              # 视图模型类型
+   ├─ data/mock.ts          # Mock 示例数据（明确标注非真实数据）
+   ├─ layouts/AppLayout.tsx # 左侧菜单 + 顶栏 + 内容区
+   └─ pages/
+      ├─ Overview.tsx       # 运营总览
+      ├─ Stores.tsx         # 店铺管理
+      ├─ Architecture.tsx   # 产品信息架构
+      ├─ Placeholder.tsx    # 占位页
+      ├─ Login.tsx          # 登录
+      └─ Activate.tsx       # 激活
+```
+
+---
+
+## 五、运行与构建
+
+```bash
+cd frontend
+npm install
+npm run dev      # 本地开发 http://localhost:5173
+npm run build    # 类型检查 + 生产构建，产物在 dist/
+npm run preview  # 预览 dist 产物
+```
+
+---
+
+## 六、边界与约束（与工程约束一致）
+
+- **不持有 Shopee Token**：前端不展示、不落库 Token 明文；「重新授权」仅跳转 OAuth，Token 由后端加密保存。
+- **不直连业务数据库**：所有数据应经后端 Service 层与多租户服务端校验（本阶段未接入后端）。
+- **敏感操作需审批**：审批中心在信息架构中预留；本阶段仅做机制原型，不做完整审批工作流。
+- **禁止编造测试结果**：下方「构建实测」为真实执行输出；页面内业务数字均为 Mock 示例。
+
+---
+
+## 七、构建实测（真实执行，2026-12-03）
+
+环境：Node v24.15.0 / npm 11.12.1（无 pnpm，使用 npm）。
+
+- `npm install`：成功，`added 137 packages`。
+- `npm run build`（=`tsc --noEmit && vite build`）：**退出码 0**，`3042 modules transformed`，构建成功。
+  - 产物：`dist/index.html`、`dist/assets/index-*.js`（27.5 kB）、`react-*.js`（162 kB）、`antd-*.js`（1019 kB，已拆分 vendor chunk）、`index-*.css`。
+- `npm run preview`（端口 4173）：HTTP **200**，返回页面包含 `<div id="root">` 与标题 `CrossBorder AI`。
+
+> 已验证「工程可编译 + 构建产物可被静态服务正常返回」；尚未接入真实后端/API，故不含接口联调测试。
+
+---
+
+## 八、未实现 / 后续
+
+- 占位页（商品/订单/Agent 任务/审批/设置）待后续阶段接入真实功能。
+- 未接入真实鉴权（登录/激活为交互演示）。
+- 未做响应式深度适配与国际化（仅 zhCN）。

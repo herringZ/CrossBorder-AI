@@ -1,0 +1,21 @@
+{
+  "_MOCK": true,
+  "_NOTE": "MOCK 样例响应。字段结构参考 Shopee Open Platform 官方文档《v2.product.get_item_list》示例；所有取值均为占位，非真实 API 返回，未与 Shopee 联调。",
+  "_source": "https://open.shopee.com/documents/v2/v2.product.get_item_list?module=89&type=1",
+  "_api": "v2.product.get_item_list",
+  "_generated_for": "T004 Shopee 数据 API 验证",
+  "_pagination": "offset + page_size(<=100)；响应 total_count / has_next_page / next_offset",
+  "error": "",
+  "message": "",
+  "warning": "",
+  "request_id": "MOCK-REQ-ID-ITEM-LIST-0001",
+  "response": {
+    "item": [
+      { "item_id": 100001, "item_status": "NORMAL", "tag": { "kit": false }, "update_time": 1700000100 },
+      { "item_id": 100002, "item_status": "UNLIST", "tag": { "kit": false }, "update_time": 1700000200 }
+    ],
+    "total_count": 2,
+    "has_next_page": false,
+    "next_offset": 0
+  }
+}

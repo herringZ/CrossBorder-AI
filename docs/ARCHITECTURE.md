@@ -1,0 +1,220 @@
+# CrossBorder AI · 架构设计（ARCHITECTURE）
+
+> 状态：阶段 0（Backend 主笔）。T005 建立工程骨架；**T006 增补领域模型与多租户/共享 Service 边界**。
+> 唯一权威规则来源：[`PROJECT_BRIEF.md`](PROJECT_BRIEF.md)。数据库细节见 [`DATABASE.md`](DATABASE.md)，安全见 [`SECURITY.md`](SECURITY.md)。
+
+## 1. 定位与范围
+
+CrossBorder AI 是面向跨境电商卖家的 AI 运营工作台，交付形态为 **DSH Plugin + Web SaaS + CrossBorder Cloud**，首期平台 **Shopee**。
+
+阶段 0（技术验证与工程初始化）仅证明工程可运行、依赖可连通、测试可执行，不实现完整业务功能。
+
+## 2. 总体架构（模块化单体）
+
+```
+                   ┌─────────────────────────────┐
+   Web SaaS (React/TS)  ──HTTP──▶  FastAPI 后端  │
+                   │        (模块化单体, 同进程)   │
+   DSH Agent ──MCP──▶  Remote MCP Server ──┐     │
+                   │                     ▼     │
+                   │              Service 层（Web/MCP 共用）│
+                   └──────────────┬──────────────┘
+                                  │ SQLAlchemy 2
+                        ┌─────────┴──────────┐
+                        ▼                    ▼
+                     MySQL 8              Redis 7
+                                     （缓存 / Celery broker）
+                                  │
+                              Celery Worker
+```
+
+约束（对应 Brief 第五节）：
+1. 第一阶段**模块化单体**，不拆微服务。
+2. **不使用 Kubernetes**，本地用 Docker Compose 编排。
+3. **不修改 DSH 源码**，扩展通过 Plugin / MCP / Skills。
+4. **Shopee Token 不暴露给 DSH Agent**。
+5. **Agent 不得直接访问业务数据库**，只能经 Service 层。
+6. **Web 与 MCP 共用同一 Service 层**，避免逻辑分叉。
+7. 所有租户数据必须经**服务端权限校验**。
+8. **敏感操作必须有审批机制**。
+9. 所有平台 API 必须有**官方文档或真实验证依据**。
+10. **禁止编造测试结果**。
+
+## 3. 后端分层
+
+```
+backend/app/
+├── main.py            # FastAPI 应用装配（路由注册、日志）
+├── core/              # 横切关注点
+│   ├── config.py      # pydantic-settings 配置单例（含密钥环境变量）
+│   ├── logging.py
+│   └── crypto.py      # 对称加密（Fernet）
+├── db/                # SQLAlchemy 2 基础设施
+│   ├── base.py        # Declarative Base + 命名约定
+│   ├── session.py     # engine / sessionmaker / get_db 依赖
+│   └── types.py       # EncryptedString（透明加密列）
+├── models/            # 领域模型（T006，12 张表）
+│   ├── enums.py       # 领域枚举
+│   ├── mixins.py      # Timestamp/Audit/Tenant Mixin
+│   └── *.py           # user/org/license/store/platform/oauth/sync/agent_task/audit/approval
+├── security/          # 安全基建
+│   ├── license.py     # 激活码 Hash
+│   ├── tenant.py      # 多租户权限校验基类（TenantScopedRepository）
+│   ├── jwt.py         # HS256 JWT 校验（标准库）
+│   ├── auth.py        # Bearer token -> TenantContext
+│   ├── context.py     # 请求级 TenantContext contextvar
+│   ├── deps.py        # FastAPI 依赖 get_tenant_context / require_role
+│   ├── approval.py    # 敏感操作审批守卫（requires_approval 装饰器）
+│   └── errors.py      # AuthenticationError / AuthorizationError
+├── middleware/
+│   └── auth.py        # 统一认证中间件（注入 TenantContext）
+├── repositories/      # 租户隔离 Repository（StoreRepository）
+├── redis_client.py    # Redis 客户端单例
+├── celery_app.py      # Celery 应用 + 测试任务
+├── services/          # 业务服务层（Web/MCP 共用）
+│   ├── health.py      # DB/Redis/Worker 健康检查
+│   ├── store_service.py  # 店铺只读（租户隔离）
+│   ├── audit_service.py  # 审计记录（脱敏）
+│   └── approval_service.py  # 审批单状态机
+└── api/               # HTTP 路由（薄控制器，调用 services）
+    ├── health.py
+    ├── authz.py       # /api/v1/whoami
+    ├── stores.py      # /api/v1/stores
+    ├── approvals.py   # /api/v1/approvals
+    └── exception_handlers.py  # 401/403/409 统一映射
+```
+
+分层规则：
+- `api/` 只做参数校验与响应组装，**业务逻辑下沉到 `services/`**。
+- `models/` 只表达持久化结构；业务查询经 `security.tenant.TenantScopedRepository` 强制租户过滤。
+- `db/` 仅提供会话/类型基础设施。
+- MCP Server（由 DSH 任务另建）**复用同一 `services/` 层**，不重复实现业务逻辑。
+
+## 3.1 领域模型与多租户边界（T006）
+
+- 12 个核心模型：`User / Organization / OrganizationMember / License / LicenseActivation / Store / PlatformAccount / PlatformCredential / OAuthState / SyncJob / SyncCursor / AgentTask`（ER 与字段见 [`DATABASE.md`](DATABASE.md)）。
+- 租户边界：`Organization` 为租户根，租户级表统一带 `organization_id`（`TenantMixin`）。
+- **服务端强制校验**：`TenantContext` + `assert_tenant_access()` + `TenantScopedRepository`；客户端传参不得决定 org。
+- 凭证安全：`PlatformCredential.secret_value` 经 `EncryptedString` 加密落库；激活码/state/指纹只存 Hash（见 [`SECURITY.md`](SECURITY.md)）。
+- 审计：关键表 `AuditMixin`；敏感操作以 `AgentTask.requires_approval` 表示审批前置。
+
+## 3.2 Web 与 MCP 共用 Service 层
+
+```mermaid
+flowchart LR
+    Web[Web SaaS / React] -->|HTTP| API[FastAPI api/]
+    DSH[DSH Agent] -->|MCP tools| MCP[Remote MCP Server]
+    API -->|调用| SVC[Service 层]
+    MCP -->|调用| SVC
+    SVC -->|TenantScopedRepository| DB[(MySQL 8)]
+    SVC -->|cache/broker| REDIS[(Redis)]
+```
+
+- 两条入口（Web HTTP、MCP 工具）**只做协议适配**，统一调用 `services/`。
+- 认证/租户上下文由各自入口构造为 `TenantContext` 后传入 Service；Service 内部不做协议判断。
+- Agent 通过 MCP 工具访问业务数据，**不得直连数据库、不得接触 Token 明文**。
+
+## 3.3 认证中间件与多租户请求链路（P1-003）
+
+```mermaid
+flowchart LR
+    REQ[HTTP 请求] --> MW[AuthMiddleware]
+    MW -->|Authorization: Bearer JWT| VERIFY[verify HS256]
+    VERIFY -->|ok| CTX[TenantContext -> request.state + contextvar]
+    VERIFY -->|invalid| E401[401]
+    CTX --> DEP[get_tenant_context 依赖]
+    DEP --> SVC[Service]
+    SVC --> REPO[TenantScopedRepository —— WHERE organization_id = ctx]
+    REPO -->|跨租户存在| E403[403 TenantAccessError]
+    REPO -->|不存在| E404[404]
+```
+
+- **统一入口**：`app/middleware/auth.py`（纯 ASGI）解析 `Authorization: Bearer <jwt>`，校验 HS256 签名与 `exp/nbf/iat/iss/aud`，构造 `TenantContext` 并写入 `request.state` 与 contextvar；缺失 token 时放行（公共路由如 /health 可用），受保护路由由依赖拦截。
+- **身份来源可信**：`organization_id` 只取 token claims（`org`/`organization_id`），**绝不接受客户端请求头/参数传入的租户标识**。
+- **依赖注入**：`get_tenant_context` 读取请求作用域上下文；`require_role(*roles)` 做 RBAC。
+- **强制租户过滤**：`TenantScopedRepository` 的 `list()` 自动 `WHERE organization_id = ctx`；`get()` 读取后校验归属。
+- **状态码语义**：`AuthenticationError` → **401**；`TenantAccessError`（跨租户/角色不足）→ **403**；对象不存在 → **404**（与 403 可区分）。
+- 新增 API：`GET /api/v1/whoami`（身份自省）、`GET /api/v1/stores`、`GET /api/v1/stores/{id}`（租户隔离示例）。
+- 说明：本项目 JWT 校验为 HS256 标准库实现（无新增依赖）；如需 RS256/ES256 或完整 JWT 库，需引入 PyJWT/python-jose（交环境任务处理）。
+
+## 3.4 审计日志与审批流（P1-005）
+
+```mermaid
+flowchart LR
+    OP[重要/敏感操作] --> AUD[AuditService.record]
+    AUD --> ALOG[(audit_logs 脱敏)]
+    OP --> GUARD{@requires_approval}
+    GUARD -->|缺少/未通过审批| E403[403 ApprovalRequired]
+    GUARD -->|approved 且动作/对象匹配| EXEC[执行动作]
+    EXEC --> AUD
+    REQ[创建审批单] --> APPR[(approval_requests pending)]
+    APPR -->|owner/admin approve/reject| STATE[状态流转 + 审计]
+```
+
+- 独立审计表 `audit_logs`（不可变）：`AuditService` 统一写入，`detail` 自动脱敏（敏感键 + 密钥明文）。
+- 审批表 `approval_requests`：`ApprovalService` 管理 `pending/approved/rejected/cancelled` 状态机，流转写审计；非法流转 409。
+- 统一审批入口：`app/security/approval.py` 的 `ApprovalGuard` 与 `@requires_approval(action)` 装饰器，为后续敏感业务预留（本阶段仅框架）。
+- API：`/api/v1/approvals`（列表/创建/查看/approve/reject，审批需 owner/admin）。
+- 详见 [`SECURITY.md`](SECURITY.md) §6 与 [`DATABASE.md`](DATABASE.md) 表字典 13/14。
+
+## 3.5 OAuth 安全层与回调链路（P1-006）
+
+- **位置**：`platform/crossborder_oauth/`（平台集成层；复用 `app.core.crypto`（P1-004）、`app.security.tenant`（P1-003）与阶段 0 `OAuthState/PlatformAccount/PlatformCredential` 模型；**未改 backend、未改表结构、无迁移**）。
+- **边界**：当前为**服务层实现**，由后续把 OAuth 回调路由接入 `backend/app/api/` 的任务调用（遵循 Web/MCP 共用同一 Service 层）；本任务**未新增 HTTP 路由**。
+- **回调链路**：
+
+```mermaid
+flowchart LR
+    CB[OAuth 回调<br/>state/code/redirect_uri/session] --> RW[redirect_uri 白名单校验]
+    RW --> ST[state 校验<br/>绑定会话 + 原子单次消费]
+    ST --> CD[Authorization Code 一次性消费]
+    CD --> EX[Code 兑换<br/>MockShopeeTokenExchanger]
+    EX --> TV[Token 加密保存<br/>P1-004 EncryptedString]
+    TV --> SV[安全视图<br/>无 token 明文]
+```
+
+- **安全点**：state 只存 HMAC 哈希/绑定会话/一次性/有效期；redirect 白名单 fail-closed；code 双层去重（state 单次 + code 幂等）；PKCE 官方未明确→**待验证，默认关闭**；Token 加密落库、不进日志/提示/MCP；刷新轮换 + 指数退避 + 告警占位。
+- 详见 [`SHOPEE_INTEGRATION.md`](SHOPEE_INTEGRATION.md) §39–§45、[`SECURITY.md`](SECURITY.md) §9。
+
+## 4. 运行拓扑（Docker Compose）
+
+| 服务 | 镜像 | 作用 | 端口 |
+|---|---|---|---|
+| `mysql` | mysql:8.0 | 业务数据库（utf8mb4） | 3306 |
+| `redis` | redis:7-alpine | 缓存 + Celery broker/result | 6379 |
+| `backend` | backend/Dockerfile (python:3.12-slim) | FastAPI 服务 | 8000 |
+| `worker` | 同 backend 镜像 | Celery worker | — |
+
+依赖顺序由 `healthcheck` + `depends_on: condition: service_healthy` 保证。
+
+## 5. 健康检查契约
+
+| 端点 | 语义 | 说明 |
+|---|---|---|
+| `GET /health/live` | 存活探针 | 进程存活即 200 |
+| `GET /health` | 就绪检查 | 检查 `db` / `redis` / `worker`，任一失败返回 **503** |
+
+`/health` 响应示例：
+
+```json
+{
+  "status": "ok",
+  "service": "CrossBorder AI Backend",
+  "version": "0.1.0",
+  "environment": "development",
+  "checks": {
+    "db":     {"status": "ok", "detail": "SELECT 1 成功"},
+    "redis":  {"status": "ok", "detail": "PING -> PONG"},
+    "worker": {"status": "ok", "detail": "worker 在线: celery@xxx"}
+  }
+}
+```
+
+## 6. 待补充（后续任务）
+
+- ✅ 领域模型与多租户隔离（T006）→ 见 [`DATABASE.md`](DATABASE.md)。
+- ✅ 统一认证中间件与多租户隔离 403（P1-003，见 §3.3）。
+- ✅ 审计日志与审批流（P1-005，见 §3.4）。
+- MCP Server 接入与工具注册（T002，由 DSH Agent 主笔）。
+- Shopee 同步引擎与 OAuth（Platform Agent）：OAuth 安全层已落地于 `platform/crossborder_oauth/`（P1-006，见 §3.5）；HTTP 回调路由接线与同步引擎待后续。
+- Service 层业务实现（订单/商品同步、店铺管理）——阶段 0 不实现。

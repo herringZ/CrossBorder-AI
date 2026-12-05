@@ -1,0 +1,13 @@
+# CrossBorder AI backend 运行时依赖（Python 3.12；本地须使用 3.12 独立 venv）
+# 全部精确 pin，禁止使用浮动版本；安装：pip install -r requirements.txt
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+SQLAlchemy==2.0.36
+alembic==1.14.0
+PyMySQL==1.1.1
+cryptography==44.0.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+# kombu 5.7（celery 5.4 依赖）的 redis transport 要求 redis-py >= 6.1.0
+redis==6.4.0
+celery==5.4.0

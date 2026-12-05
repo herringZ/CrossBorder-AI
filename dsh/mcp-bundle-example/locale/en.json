@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH demo MCP client",
+    "description": "Mounts the MCP client for one remote server; exposes its tools as mcp__<serverName>__<tool>.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH 演示插件",
+    "description": "注册 demo_echo 工具，用于验证 DSH 0.2.2-rc.5 的插件与工具注册机制。",
+    "detail": "docs/DETAIL.md"
+  }
+}

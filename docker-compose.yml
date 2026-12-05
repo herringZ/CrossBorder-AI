@@ -1,0 +1,102 @@
+name: crossborder-ai
+
+# 阶段 0/1：本地一键启动 backend + mysql + redis + celery worker
+# 启动：docker compose up --build
+# 停止：docker compose down  （加 -v 清空数据卷）
+# 注意：backend/worker 需要 CREDENTIAL_ENCRYPTION_KEY / LICENSE_CODE_PEPPER / AUTH_JWT_SECRET，
+#       缺失时 compose 直接报错（fail-closed）。请先 `cp .env.example .env` 并填入真实值。
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-crossborder}
+      MYSQL_USER: ${MYSQL_USER:-crossborder}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-crossborder}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rootpass}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-crossborder}:${MYSQL_PASSWORD:-crossborder}@mysql:3306/${MYSQL_DATABASE:-crossborder}?charset=utf8mb4
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      # 必需安全密钥：缺失时 docker compose config/up 直接失败（fail-closed 前置到编排层）
+      CREDENTIAL_ENCRYPTION_KEY: "${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY is required; set it in .env}"
+      LICENSE_CODE_PEPPER: "${LICENSE_CODE_PEPPER:?LICENSE_CODE_PEPPER is required; set it in .env}"
+      AUTH_JWT_SECRET: "${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required; set it in .env}"
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-crossborder}:${MYSQL_PASSWORD:-crossborder}@mysql:3306/${MYSQL_DATABASE:-crossborder}?charset=utf8mb4
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      # 必需安全密钥：缺失时 docker compose config/up 直接失败（fail-closed 前置到编排层）
+      CREDENTIAL_ENCRYPTION_KEY: "${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY is required; set it in .env}"
+      LICENSE_CODE_PEPPER: "${LICENSE_CODE_PEPPER:?LICENSE_CODE_PEPPER is required; set it in .env}"
+      AUTH_JWT_SECRET: "${AUTH_JWT_SECRET:?AUTH_JWT_SECRET is required; set it in .env}"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["celery", "-A", "app.celery_app.celery_app", "worker", "--loglevel=info"]
+
+volumes:
+  mysql_data:

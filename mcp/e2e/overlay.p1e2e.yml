@@ -1,0 +1,57 @@
+# P1-007 E2E overlay for the ISOLATED profile `p1e2e` (copy of the shipped `headless` template).
+# Applied with:  dsh --profile p1e2e --patch <this file> --permission-mode danger-full-access --approval-policy never --json "<task>"
+#
+# This overlay adds, WITHOUT touching the shared `desktop` profile:
+#   1) a model route (pi-ai: magpie) copied from the user's desktop config so the
+#      headless agent can actually run; credentials resolve from ~/.dsh/.credentials.yaml refs;
+#   2) the MCP client row (same content as dsh/mcp-bundle-example), pointing at the
+#      local Remote MCP server and carrying the Bearer token from MCP_TOKEN at runtime.
+# Top-level entries are Loader patch entries: id-targeted overrides + one insert list.
+
+# ---- model routes (copied verbatim from C:\Users\Administrator\.dsh\profiles\desktop\cordis.patch.yml) ----
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      magpie:
+        displayName: Magpie
+        apiKeyEnv: MAGPIE_API_KEY
+        api: openai-completions
+        baseURL: http://192.168.0.103:3425
+        models:
+          - id: group/group
+            name: 便宜优先 · routing group
+            contextWindow: 1000000
+            maxTokens: 128000
+          - id: group/big-deepdeek
+            name: big-deepdeek · routing group
+            contextWindow: 1000000
+            maxTokens: 128000
+      rsiai:
+        apiKeyEnv: RSIAI_API_KEY
+        api: anthropic-messages
+        baseURL: https://www.rsiai.net
+        models:
+          - id: claude-sonnet-5-5
+            name: claude-sonnet-5-5
+            input: [text, image]
+            reasoningEfforts: { off: null, low: low, medium: medium, high: high }
+        displayName: rsiai-claude
+
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: magpie
+    model: group/group
+
+# ---- MCP client row (same content as dsh/mcp-bundle-example/cordis.patch.yml) ----
+- insert:
+    - id: e2e-demo-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: demo
+        transport: streamable-http
+        url: http://127.0.0.1:8000/mcp
+        headers:
+          Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'
+        failOnStartupError: true

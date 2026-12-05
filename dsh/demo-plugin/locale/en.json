@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH demo plugin",
+    "description": "Registers a demo_echo tool to validate plugin and tool registration on DSH 0.2.2-rc.5.",
+    "detail": "docs/DETAIL.md"
+  }
+}

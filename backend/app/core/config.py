@@ -1,0 +1,86 @@
+"""应用配置。
+
+所有环境相关配置集中在此，通过环境变量 / `.env` 注入。
+使用 pydantic-settings，禁止在代码里硬编码密钥。
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """全局配置对象。字段名与环境变量同名（大小写不敏感）。"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- 基础信息 ---
+    app_name: str = "CrossBorder AI Backend"
+    app_env: str = "development"
+    app_version: str = "0.1.0"
+    debug: bool = False
+
+    # --- 数据库（MySQL 8 / SQLAlchemy 2 同步驱动 pymysql）---
+    database_url: str = (
+        "mysql+pymysql://crossborder:crossborder@mysql:3306/crossborder"
+        "?charset=utf8mb4"
+    )
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_recycle: int = 1800
+
+    # --- Redis ---
+    redis_url: str = "redis://redis:6379/0"
+
+    # --- Celery ---
+    # 默认复用 Redis 作为 broker / result backend，可用单独的 URL 覆盖。
+    celery_broker_url: str | None = None
+    celery_result_backend: str | None = None
+
+    # --- 健康检查 ---
+    health_check_timeout: float = 2.0
+
+    # --- 安全 / 加密（必须由环境变量注入，不硬编码；repr 隐藏值防日志泄漏）---
+    # 平台 Token 对称加密主密钥（Fernet key 或任意口令，内部会规范化）。
+    credential_encryption_key: str | None = Field(default=None, repr=False)
+    # 旧密钥（逗号分隔）：密钥轮换期间用于解密历史密文（MultiFernet）。
+    credential_encryption_old_keys: str | None = Field(default=None, repr=False)
+    # 当前主密钥版本号（与模型 encryption_key_version 配合，轮换时递增）。
+    credential_key_version: int = 1
+    # 激活码 Hash 的 pepper（HMAC 密钥）；缺失时拒绝进行 Hash 计算。
+    license_code_pepper: str | None = Field(default=None, repr=False)
+    # 是否在进程启动时严格校验关键密钥（缺失即拒绝启动，fail-closed）。
+    security_config_strict: bool = True
+
+    # --- 认证 / 多租户（P1-003）---
+    # 认证开关；关闭时受保护路由统一 401（不会放行）。
+    auth_enabled: bool = True
+    # JWT HS256 共享密钥（服务端可信来源）；缺失则拒绝启动/受保护请求 401（fail-closed）。
+    auth_jwt_secret: str | None = Field(default=None, repr=False)
+    auth_jwt_algorithm: str = "HS256"
+    # 可选的签发者 / 受众校验。
+    auth_jwt_issuer: str | None = None
+    auth_jwt_audience: str | None = None
+    # 时钟偏移容忍（秒）。
+    auth_leeway_seconds: int = 30
+
+    @property
+    def broker_url(self) -> str:
+        return self.celery_broker_url or self.redis_url
+
+    @property
+    def result_backend(self) -> str:
+        return self.celery_result_backend or self.redis_url
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """进程级单例配置，避免重复解析环境变量。"""
+    return Settings()

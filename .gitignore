@@ -1,0 +1,36 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+.venv*/
+backend/.venv/
+mcp/.venv/
+.mypy_cache/
+.ruff_cache/
+
+# --- Secrets / env（严禁提交）---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+
+# --- Logs / runtime ---
+*.log
+mcp/.server.log
+mcp/.server.err.log
+
+# --- OS / IDE ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- AgentTeams 运行态（本地）---
+.agent-teams/

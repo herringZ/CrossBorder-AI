@@ -1,0 +1,243 @@
+# CrossBorder AI · 数据库设计（DATABASE）
+
+> 状态：阶段 0 **T006 定稿**（Backend 主笔）。核心领域模型已落到 `backend/app/models/` 与 Alembic 迁移 `0002_core_domain_models`；**P1-004** 追加 `0003_encryption_key_version`（加密密钥版本，支持轮换）；**P1-005** 追加 `0004_audit_approval`（审计日志 + 审批流）。
+> 唯一权威规则来源：[`PROJECT_BRIEF.md`](PROJECT_BRIEF.md)。
+
+## 1. 技术选型
+
+- 数据库：**MySQL 8.0**，字符集 `utf8mb4` / 排序 `utf8mb4_unicode_ci`。
+- ORM：**SQLAlchemy 2.x**（`DeclarativeBase` + `Mapped[]` / `mapped_column`）。
+- 迁移：**Alembic**（`backend/alembic`）。基线 `0001_baseline` → 核心模型 `0002_core_domain_models` → 密钥版本 `0003_encryption_key_version` → 审计/审批 `0004_audit_approval`。
+- 驱动：**PyMySQL**；会话：同步 Engine + `sessionmaker` + `get_db`。
+
+## 2. 设计原则
+
+1. **模块化单体**：单库、单进程应用；表结构按领域组织，不跨库拆微服务。
+2. **多租户**：`Organization` 为租户根；所有租户级表带 `organization_id`（`TenantMixin`），服务端强制过滤（见 §5 与 [`SECURITY.md`](SECURITY.md)）。
+3. **加密**：平台凭证（Token）应用层加密存储（`EncryptedString`，密钥来自 `CREDENTIAL_ENCRYPTION_KEY`）。
+4. **Hash-only**：激活码、OAuth state、机器指纹只存 Hash，不存明文。
+5. **可审计**：关键表带 `created_at/updated_at/created_by_user_id/updated_by_user_id`（`AuditMixin`）；另设**独立** `audit_logs` 事件表（P1-005）记录重要操作。
+6. **敏感操作审批**：`AgentTask.requires_approval` + `approved_by_user_id/approved_at`；独立 `approval_requests` 表 + 状态机（P1-005）。
+7. **可回滚**：统一命名约定 + 成对 `upgrade/downgrade`。
+
+## 3. ER 图
+
+```mermaid
+erDiagram
+    User ||--o{ OrganizationMember : "belongs to (user_id)"
+    Organization ||--o{ OrganizationMember : "has member"
+    Organization ||--o{ Store : "owns"
+    Organization ||--o{ License : "issued"
+    License ||--o{ LicenseActivation : "activated by"
+    Store ||--o{ PlatformAccount : "linked to"
+    PlatformAccount ||--o{ PlatformCredential : "has credential"
+    Organization ||--o{ OAuthState : "oauth flow"
+    Store ||--o{ SyncJob : "syncs"
+    Store ||--o{ SyncCursor : "cursor"
+    Organization ||--o{ AgentTask : "tasks"
+    Organization ||--o{ AuditLog : "audit"
+    Organization ||--o{ ApprovalRequest : "approvals"
+    User ||--o{ AuditLog : "actor"
+    User ||--o{ ApprovalRequest : "requested/decided"
+
+    User {
+        bigint id PK
+        varchar email UK
+        varchar password_hash
+        bool is_active
+        bool is_superadmin
+        datetime created_at
+    }
+    Organization {
+        bigint id PK
+        varchar name
+        varchar slug UK
+        varchar status
+        varchar plan
+    }
+    OrganizationMember {
+        bigint id PK
+        bigint organization_id FK
+        bigint user_id FK
+        varchar role
+        varchar status
+    }
+    License {
+        bigint id PK
+        bigint organization_id FK
+        varchar code_hash UK
+        varchar plan
+        varchar status
+        int max_stores
+        int max_activations
+    }
+    LicenseActivation {
+        bigint id PK
+        bigint organization_id FK
+        bigint license_id FK
+        varchar machine_fingerprint_hash
+        varchar status
+    }
+    Store {
+        bigint id PK
+        bigint organization_id FK
+        varchar platform
+        varchar external_store_id
+        varchar status
+    }
+    PlatformAccount {
+        bigint id PK
+        bigint organization_id FK
+        bigint store_id FK
+        varchar platform
+        varchar external_account_id
+        varchar status
+    }
+    PlatformCredential {
+        bigint id PK
+        bigint organization_id FK
+        bigint platform_account_id FK
+        varchar credential_type
+        text secret_value "ENCRYPTED"
+        datetime expires_at
+    }
+    OAuthState {
+        bigint id PK
+        bigint organization_id FK
+        varchar state_token_hash UK
+        text code_verifier "ENCRYPTED"
+        varchar status
+    }
+    SyncJob {
+        bigint id PK
+        bigint organization_id FK
+        bigint store_id FK
+        varchar resource
+        varchar status
+        varchar idempotency_key
+    }
+    SyncCursor {
+        bigint id PK
+        bigint organization_id FK
+        bigint store_id FK
+        varchar resource
+        varchar cursor_value
+    }
+    AgentTask {
+        bigint id PK
+        bigint organization_id FK
+        varchar task_type
+        varchar status
+        bool requires_approval
+        bigint approved_by_user_id
+    }
+    AuditLog {
+        bigint id PK
+        bigint organization_id FK
+        bigint actor_user_id FK
+        varchar action
+        varchar object_type
+        varchar object_id
+        varchar result
+        json detail
+        varchar ip_address
+        varchar trace_id
+        datetime created_at
+    }
+    ApprovalRequest {
+        bigint id PK
+        bigint organization_id FK
+        varchar action
+        varchar object_type
+        varchar object_id
+        varchar status
+        bigint requested_by_user_id FK
+        bigint decided_by_user_id FK
+        datetime requested_at
+        datetime decided_at
+        text reason
+        json payload
+    }
+```
+
+## 4. 表字典（14 张）
+
+> 全部 `id BIGINT AUTO_INCREMENT PK`；所有时间列为 `DATETIME`（`created_at/updated_at` 由 DB `CURRENT_TIMESTAMP` 填充）。
+
+| # | 表 | 租户级 | 关键字段与约束 |
+|---|---|---|---|
+| 1 | `users` | 否（全局） | `email` UK；`password_hash`；`is_active/is_superadmin`；`last_login_at` |
+| 2 | `organizations` | 租户根 | `slug` UK；`status`(active/suspended)；`plan`；审计字段 |
+| 3 | `organization_members` | 是 | `(organization_id,user_id)` UK；`role`(owner/admin/operator/viewer)；`status`(invited/active/disabled)；`invited_by_user_id` |
+| 4 | `licenses` | 是 | `code_hash` **UK（仅 Hash）**；`code_prefix`；`plan`；`status`；`max_stores`；`max_activations`；`issued_at/expires_at` |
+| 5 | `license_activations` | 是 | `(license_id,machine_fingerprint_hash)` UK；`machine_fingerprint_hash`（仅 Hash）；`status`；`activated_at/revoked_at/last_seen_at` |
+| 6 | `stores` | 是 | `(organization_id,platform,external_store_id)` UK；`platform`；`external_store_id`（平台店铺 id，如 Shopee shop_id）；`region`；`status` |
+| 7 | `platform_accounts` | 是 | `(organization_id,platform,external_account_id)` UK；`store_id`→stores；`account_type`(shop/merchant/partner)；`status` |
+| 8 | `platform_credentials` | 是 | `(platform_account_id,credential_type)` UK；`secret_value` **加密**；`encryption_key_version`（密文密钥版本，默认 1）；`expires_at`；`scopes`；`rotated_at` |
+| 9 | `oauth_states` | 是 | `state_token_hash` UK（仅 Hash）；`code_verifier` **加密**；`encryption_key_version`；`redirect_uri`；`status`(pending/consumed/expired)；`expires_at/consumed_at` |
+| 10 | `sync_jobs` | 是 | `(organization_id,idempotency_key)` UK；`store_id`；`resource`(shop/products/orders)；`job_type`(full/incremental)；`status`；`stats` JSON；`error_message` |
+| 11 | `sync_cursors` | 是 | `(organization_id,store_id,resource)` UK；`cursor_value`；`last_synced_at` |
+| 12 | `agent_tasks` | 是 | `task_type`；`status`；`requires_approval`；`payload/result` JSON；`requested_by_user_id/approved_by_user_id/approved_at`；`error_message` |
+| 13 | `audit_logs` | 组织可空 | 独立审计事件（不可变）：`organization_id`(可空)、`actor_user_id`、`action`、`object_type/object_id`、`result`(success/failure/denied)、`detail` JSON（**脱敏**）、`ip_address/user_agent/trace_id`、`created_at`；索引 (organization_id,created_at)、(object_type,object_id) |
+| 14 | `approval_requests` | 是 | 敏感操作审批：`action`、`object_type/object_id`、`status`(pending/approved/rejected/cancelled)、`requested_by_user_id`、`decided_by_user_id`、`requested_at/decided_at/expires_at`、`reason`、`payload` JSON（**脱敏**）；索引 (organization_id,status) |
+
+### 枚举取值（应用层校验，库内 VARCHAR）
+- `organization_status`: active / suspended
+- `member_role`: owner / admin / operator / viewer；`member_status`: invited / active / disabled
+- `platform`: shopee（可扩展）
+- `store_status`: active / inactive / unauthorized
+- `account_type`: shop / merchant / partner；`account_status`: connected / expired / revoked
+- `credential_type`: access_token / refresh_token
+- `oauth_state_status`: pending / consumed / expired
+- `license_status`: active / expired / revoked；`activation_status`: active / revoked
+- `approval_status`: pending / approved / rejected / cancelled
+- `audit_result`: success / failure / denied
+- `sync_resource`: shop / products / orders；`sync_job_type`: full / incremental；`sync_job_status`: pending/running/succeeded/failed/cancelled
+- `agent_task_status`: pending / awaiting_approval / approved / rejected / running / succeeded / failed / cancelled
+
+> 采用 `native_enum=False, create_constraint=False`：库内为 `VARCHAR(32)`，业务层用 Python 枚举约束；便于后续扩展取值而无需改表。
+
+## 5. 多租户模型
+
+- `TenantMixin` 为所有租户级表注入 `organization_id BIGINT NOT NULL`（FK→organizations，`ON DELETE CASCADE`，索引）。
+- **服务端强制校验**：`app/security/tenant.py`
+  - `TenantContext(organization_id, user_id, role)`：由认证层根据登录态构造，**不取自客户端参数**。
+  - `assert_tenant_access(ctx, obj)`：对象归属非当前租户 → `TenantAccessError`。
+  - `TenantScopedRepository`：Repository 基类，`_base_stmt()` 自动 `WHERE organization_id = ctx.organization_id`；`get()` 命中后再校验归属；`add()` 强制写入当前租户。
+- 唯一键均含租户维度（如 `uq_stores_org_platform_external`），避免跨租户数据碰撞。
+
+## 6. 安全相关列（详见 SECURITY.md）
+
+| 列 | 表 | 处理方式 |
+|---|---|---|
+| `secret_value` | platform_credentials | `EncryptedString`（Fernet/MultiFernet，密钥 `CREDENTIAL_ENCRYPTION_KEY`；版本见 `encryption_key_version`） |
+| `code_verifier` | oauth_states | `EncryptedString`（同上，含 `encryption_key_version`） |
+| `code_hash` | licenses | HMAC-SHA256(code, `LICENSE_CODE_PEPPER`)，不可逆 |
+| `machine_fingerprint_hash` | license_activations | 只存 Hash |
+| `state_token_hash` | oauth_states | 只存 Hash |
+
+## 7. 迁移
+
+```bash
+# backend/ 目录
+alembic -c alembic.ini upgrade head     # 0001 -> 0002 -> 0003 -> 0004
+alembic -c alembic.ini downgrade base   # 回滚
+alembic -c alembic.ini check            # 校验模型与迁移是否一致
+```
+
+实测（阶段 0/Phase1，SQLite 作为 DDL 执行替身 + MySQL 离线 DDL 校验）：
+- `alembic upgrade head` → exit 0，生成 12 张业务表 + `alembic_version`；P1-004 追加 `0003` 给 `platform_credentials` / `oauth_states` 增列 `encryption_key_version`；P1-005 追加 `0004` 建 `audit_logs` / `approval_requests`；
+- `alembic check` → "No new upgrade operations detected"（模型与迁移一致）；
+- `alembic downgrade base` → exit 0，仅余 `alembic_version`；
+- `alembic upgrade head --sql`（MySQL 方言）→ `BIGINT AUTO_INCREMENT`、`VARCHAR(32)`、`DEFAULT CURRENT_TIMESTAMP`，以及 `ALTER TABLE ... ADD COLUMN encryption_key_version INTEGER NOT NULL DEFAULT '1'` 的合法 MySQL 8 DDL。
+
+### 7.1 加密密钥版本与轮换（P1-004）
+- `platform_credentials.encryption_key_version`、`oauth_states.encryption_key_version` 记录该行密文使用的密钥版本（默认 1）。
+- 轮换流程：新主密钥 + `CREDENTIAL_ENCRYPTION_OLD_KEYS`（旧 key 回退解密）→ 后台重加密并递增 `encryption_key_version` → 清空旧 key。详见 [`SECURITY.md`](SECURITY.md) §3.1.2。
+
+> 未在本机对**真实 MySQL 8 实例**执行（本机无 Docker/MySQL，见 T005 环境限制）；该步骤需在可用环境复验。
+
+## 8. 后续（T008 及以后）
+
+- ✅ `audit_logs` 独立事件表与 `approval_requests` 审批流（P1-005）。
+- 数据保留/归档、软删除策略、分区与索引优化按真实数据量再评估。

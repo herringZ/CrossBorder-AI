@@ -1,0 +1,60 @@
+"""FastAPI 应用入口。
+
+模块化单体后端根应用。阶段 0/1：根路由、/health、统一认证与多租户隔离、店铺只读 API。
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.approvals import router as approvals_router
+from app.api.authz import router as authz_router
+from app.api.exception_handlers import register_exception_handlers
+from app.api.health import router as health_router
+from app.api.stores import router as stores_router
+from app.core.config import get_settings
+from app.core.logging import configure_logging
+from app.core.redaction import install_secret_redaction
+from app.core.security_checks import validate_security_configuration
+from app.middleware.auth import AuthMiddleware
+
+settings = get_settings()
+configure_logging("DEBUG" if settings.debug else "INFO")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """启动期：fail-closed 校验关键密钥；刷新日志脱敏密钥。"""
+    current = get_settings()
+    install_secret_redaction(settings=current)
+    validate_security_configuration(current)
+    yield
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.app_version,
+    description="CrossBorder AI 后端服务（阶段 0/1：认证中间件与多租户隔离）",
+    lifespan=lifespan,
+)
+
+# 统一安全：异常映射（401/403）+ 认证中间件（注入 TenantContext）
+register_exception_handlers(app)
+app.add_middleware(AuthMiddleware)
+
+app.include_router(health_router)
+app.include_router(authz_router)
+app.include_router(stores_router)
+app.include_router(approvals_router)
+
+
+@app.get("/", tags=["meta"])
+def root() -> dict:
+    return {
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "environment": settings.app_env,
+        "docs": "/docs",
+        "health": "/health",
+    }

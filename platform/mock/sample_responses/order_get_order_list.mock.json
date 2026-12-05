@@ -1,0 +1,20 @@
+{
+  "_MOCK": true,
+  "_NOTE": "MOCK 样例响应。字段结构参考 Shopee Open Platform 官方文档《v2.order.get_order_list》示例；所有取值均为占位，非真实 API 返回，未与 Shopee 联调。时间范围最大 15 天，page_size 1..100，游标分页。",
+  "_source": "https://open.shopee.com/documents/v2/v2.order.get_order_list?module=94&type=1",
+  "_api": "v2.order.get_order_list",
+  "_generated_for": "T004 Shopee 数据 API 验证",
+  "_pagination": "cursor + page_size(1..100)；响应 more / next_cursor / order_list[].order_sn",
+  "error": "",
+  "message": "",
+  "warning": "",
+  "request_id": "MOCK-REQ-ID-ORDER-LIST-0001",
+  "response": {
+    "more": false,
+    "next_cursor": "",
+    "order_list": [
+      { "order_sn": "MOCK-ORDER-0001", "order_status": "READY_TO_SHIP" },
+      { "order_sn": "MOCK-ORDER-0002", "order_status": "COMPLETED" }
+    ]
+  }
+}

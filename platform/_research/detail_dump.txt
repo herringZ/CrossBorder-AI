@@ -1,0 +1,150 @@
+======================================================================
+API v2.product.get_item_base_info api_id= 612 path= /api/v2/product/get_item_base_info
+top-level keys: ['error', 'message', 'warning', 'request_id', 'response']
+response keys: ['item_list']
+  item_list[0] keys: ['item_id', 'category_id', 'item_name', 'description', 'item_sku', 'create_time', 'update_time', 'attribute_list', 'price_info', 'image', 'weight', 'dimension', 'logistic_info', 'pre_order', 'wholesales', 'condition', 'size_chart', 'item_status', 'deboost', 'has_model', 'default_model_id', 'promotion_id', 'video_info', 'brand', 'item_dangerous', 'complaint_policy', 'tax_info', 'description_info', 'description_type', 'stock_info_v2']
+    item_list[0].attribute_list[0] keys: ['attribute_id', 'original_attribute_name', 'is_mandatory', 'attribute_value_list']
+    item_list[0].price_info[0] keys: ['currency', 'original_price', 'current_price', 'inflated_price_of_original_price', 'inflated_price_of_current_price', 'sip_item_price', 'sip_item_price_source']
+    item_list[0].logistic_info[0] keys: ['logistic_id', 'logistic_name', 'enabled', 'shipping_fee', 'size_id', 'is_free', 'estimated_shipping_fee']
+    item_list[0].wholesales[0] keys: ['min_count', 'max_count', 'unit_price', 'inflated_price_of_unit_price']
+    item_list[0].video_info[0] keys: ['video_url', 'thumbnail_url', 'duration']
+--- raw sample head ---
+{
+    "error": "-",
+    "message": "-",
+    "warning": "-",
+    "request_id": "7b9da0c6926642199c33ee9dd3a266f5",
+    "response": {
+        "item_list": [
+            {
+                "item_id": 34002,
+                "category_id": 14646,
+                "item_name": "seller discount",
+                "description": "first product 001first product",
+                "item_sku": "-",
+                "create_time": 1600572637,
+                "update_time": 1600572640,
+                "attribute_list": [
+                    {
+                        "attribute_id": 4811,
+                        "original_attribute_name": "Brand: L2 Default [14644]",
+                        "is_mandatory": true,
+                        "attribute_value_list": [
+                            {
+                                "value_id": 0,
+                                "original_value_name": "Default",
+                                "value_unit": "g"
+                            }
+                        ]
+                    }
+                ],
+                "price_info": [
+                    {
+                        "currency": "SGD",
+                        "original_price": 122.02,
+          
+
+======================================================================
+API v2.order.get_order_detail api_id= 557 path= /api/v2/order/get_order_detail
+sample parse fail: Expecting property name enclosed in double quotes: line 2 column 1 (char 2)
+{
+{
+    "error": "",
+    "message": "",
+    "request_id": "023c50ace933ba38473a5fb2a7dc8821",
+    "response": {
+        "order_list": [
+            {
+                "actual_shipping_fee_confirmed": true,
+                "buyer_cancel_reason": "",
+                "buyer_cpf_id": null,
+                "buyer_user_id": 1170319091,
+                "buyer_username": "xt4fdsf96j",
+                "cancel_by": "",
+                "cancel_reason": "",
+                "cod": true,
+                "create_time": 1712601591,
+                "currency": "VND",
+                "days_to_ship": 2,
+                "dropshipper": null,
+                "dropshipper_phone": null,
+                "estimated_shipping_fee": 5000,
+                "fulfillment_flag": "fulfilled_by_local_seller",
+                
+======================================================================
+API v2.order.get_order_list api_id= 542 path= /api/v2/order/get_order_list
+top-level keys: ['error', 'message', 'response', 'warning', 'request_id']
+response keys: ['more', 'next_cursor', 'order_list']
+  order_list[0] keys: ['order_sn']
+--- raw sample head ---
+{
+  "error": "",
+  "message": "",
+  "response": {
+    "more": true,
+    "next_cursor": "20",
+    "order_list": [
+      {
+        "order_sn": "201218V2Y6E59M"
+      },
+      {
+        "order_sn": "201218V2W2SG1E"
+      },
+      {
+        "order_sn": "201218V2VJJC70"
+      },
+      {
+        "order_sn": "201218V2TEURPF"
+      },
+      {
+        "order_sn": "201218UXWNTUNP"
+      },
+      {
+        "order_sn": "201218UWFYSCF1"
+      },
+      {
+        "order_sn": "201215MPRFUUNN"
+      },
+      {
+        "order_sn": "201215MCR3V9N8"
+      },
+      {
+        "order_sn": "201214JASXYXY6"
+      },
+      {
+        "order_sn": "201214JAJXU6G7"
+      }
+    ]
+  },
+  "warning": "System is experiencing high load and search results might be outdated",
+  "request_id": "b937c04e554847789cbf3fe33a0ad5f1"
+}
+
+======================================================================
+API v2.product.get_item_list api_id= 614 path= /api/v2/product/get_item_list
+top-level keys: ['error', 'message', 'warning', 'request_id', 'response']
+response keys: ['item', 'total_count', 'has_next_page', 'next_offset']
+  item[0] keys: ['item_id', 'item_status', 'tag', 'update_time']
+--- raw sample head ---
+{
+    "error": "",
+    "message": "",
+    "warning": "",
+    "request_id": "6faac36a4a3242aabad2941e3acd7297",
+    "response": {
+        "item": [
+            {
+                "item_id": 2500139861,
+                "item_status": "NORMAL",
+                "tag": {
+                    "kit": false
+                },
+                "update_time": 1608128470
+            }
+        ],
+        "total_count": 19,
+        "has_next_page": true,
+        "next_offset": 10
+    }
+}
+

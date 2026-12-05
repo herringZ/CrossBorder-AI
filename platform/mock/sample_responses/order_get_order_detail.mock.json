@@ -1,0 +1,54 @@
+{
+  "_MOCK": true,
+  "_NOTE": "MOCK 样例响应。字段结构参考 Shopee Open Platform 官方文档《v2.order.get_order_detail》示例；所有取值均为占位/脱敏（买家 PII 已打码），非真实 API 返回，未与 Shopee 联调。order_sn_list 批量上限 50。",
+  "_source": "https://open.shopee.com/documents/v2/v2.order.get_order_detail?module=94&type=1",
+  "_api": "v2.order.get_order_detail",
+  "_generated_for": "T004 Shopee 数据 API 验证",
+  "_pii_note": "recipient_address 中 name/phone/full_address 在官方样例与真实调用中默认脱敏；未获批敏感数据权限时只能拿到脱敏值。",
+  "error": "",
+  "message": "",
+  "request_id": "MOCK-REQ-ID-ORDER-DETAIL-0001",
+  "response": {
+    "order_list": [
+      {
+        "order_sn": "MOCK-ORDER-0001",
+        "order_status": "READY_TO_SHIP",
+        "currency": "SGD",
+        "total_amount": 19.80,
+        "create_time": 1699000000,
+        "update_time": 1700000300,
+        "pay_time": 1699000500,
+        "ship_by_date": 1699600000,
+        "days_to_ship": 2,
+        "payment_method": "Credit Card",
+        "fulfillment_flag": "fulfilled_by_local_seller",
+        "estimated_shipping_fee": 1.50,
+        "message_to_seller": "",
+        "note": "",
+        "item_list": [
+          {
+            "item_id": 100001,
+            "item_name": "MOCK Item A",
+            "item_sku": "MOCK-SKU-001",
+            "model_id": 200001,
+            "model_name": "Default",
+            "model_sku": "MOCK-SKU-001-DEFAULT",
+            "model_original_price": 12.90,
+            "model_discounted_price": 9.90,
+            "model_quantity_purchased": 2,
+            "order_item_id": 300001
+          }
+        ],
+        "recipient_address": {
+          "name": "M******K",
+          "phone": "******00",
+          "full_address": "MOCK ******** ADDRESS",
+          "city": "MOCK_CITY",
+          "state": "MOCK_STATE",
+          "region": "SG",
+          "zipcode": "******"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH MCP 客户端示例",
+    "description": "为单个远程 MCP server 挂载 MCP 客户端；其工具以 mcp__<serverName>__<tool> 暴露。",
+    "detail": "docs/DETAIL.md"
+  }
+}

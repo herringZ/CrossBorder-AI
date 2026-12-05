@@ -1,0 +1,4 @@
+[1] session id=session-41cdb533-bf0e-4c42-80f9-c14260d5efb4 cwd=E:\Project\crossborder-ai
+[4] tool_call: tool=mcp__demo__system_ping input={}
+[5] tool_result: status=completed result={ "status": "ok", "service": "crossborder-ai-mcp", "version": "0.1.0", "transport": "mcp-streamable-http", "server_time": "2026-12-05T14:59:59.653093+00:00", "uptime_seconds": 8.29 }
+[12] final: Status: `ok` Version: `0.1.0`

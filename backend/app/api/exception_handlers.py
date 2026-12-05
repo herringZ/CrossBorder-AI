@@ -1,0 +1,61 @@
+"""异常处理器：把安全异常映射为统一 HTTP 状态码。
+
+- AuthenticationError -> 401
+- TenantAccessError / AuthorizationError -> 403
+"""
+from __future__ import annotations
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.security.approval import ApprovalRequiredError
+from app.security.errors import AuthenticationError, AuthorizationError
+from app.security.tenant import TenantAccessError
+from app.services.approval_service import InvalidApprovalTransition
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(AuthenticationError)
+    async def _handle_authentication(
+        request: Request, exc: AuthenticationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": str(exc) or "未认证", "code": "unauthorized"},
+        )
+
+    @app.exception_handler(TenantAccessError)
+    async def _handle_tenant(
+        request: Request, exc: TenantAccessError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=403,
+            content={"detail": str(exc) or "越权访问", "code": "forbidden"},
+        )
+
+    @app.exception_handler(AuthorizationError)
+    async def _handle_authorization(
+        request: Request, exc: AuthorizationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=403,
+            content={"detail": str(exc) or "权限不足", "code": "forbidden"},
+        )
+
+    @app.exception_handler(ApprovalRequiredError)
+    async def _handle_approval_required(
+        request: Request, exc: ApprovalRequiredError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=403,
+            content={"detail": str(exc) or "需要有效审批", "code": "approval_required"},
+        )
+
+    @app.exception_handler(InvalidApprovalTransition)
+    async def _handle_invalid_transition(
+        request: Request, exc: InvalidApprovalTransition
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc) or "非法状态流转", "code": "invalid_transition"},
+        )

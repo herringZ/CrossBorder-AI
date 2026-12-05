@@ -1,0 +1,8 @@
+# Bundle patch for @local/dsh-demo-plugin.
+# The Loader applies this insert row over the profile root. The row `name` must be a
+# resolvable package specifier; `id` is the stable row id that later layers override.
+- insert:
+    - id: dsh-demo-plugin
+      name: '@local/dsh-demo-plugin'
+      config:
+        greeting: hello

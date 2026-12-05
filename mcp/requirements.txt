@@ -1,0 +1,4 @@
+# CrossBorder AI Remote MCP server (T002 technical validation)
+# Python 3.11. The official MCP Python SDK; 2.x renamed FastMCP -> MCPServer.
+mcp==2.3.0
+uvicorn>=0.31

@@ -1,0 +1,17 @@
+# Config-only bundle patch: inserts the shipped MCP client plugin row.
+# Replace url with the real remote MCP endpoint (T002: system_ping server).
+# For a local stdio server use:
+#   transport: stdio
+#   command: python
+#   args: ['-m', 'mcp_server']
+- insert:
+    - id: dsh-demo-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: demo
+        transport: streamable-http
+        url: http://127.0.0.1:8000/mcp
+        # T002 server enforces a Bearer token (MCP_TOKEN). Referenced at runtime, not stored here.
+        headers:
+          Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'
+        failOnStartupError: true

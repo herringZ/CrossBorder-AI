@@ -1,0 +1,12 @@
+{"type":"session","sessionId":"session-41cdb533-bf0e-4c42-80f9-c14260d5efb4","cwd":"E:\\Project\\crossborder-ai"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"tool_call","callId":"chatcmpl-tool-88190e2aa9faf6d1","tool":"mcp__demo__system_ping","input":{}}
+{"type":"tool_result","callId":"chatcmpl-tool-88190e2aa9faf6d1","status":"completed","result":"{\n  \"status\": \"ok\",\n  \"service\": \"crossborder-ai-mcp\",\n  \"version\": \"0.1.0\",\n  \"transport\": \"mcp-streamable-http\",\n  \"server_time\": \"2026-12-05T14:59:59.653093+00:00\",\n  \"uptime_seconds\": 8.29\n}"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":79,"outputTokens":14,"totalTokens":8349,"cacheReadTokens":8256}}
+{"type":"status","phase":"step_start","turn":1,"step":2}
+{"type":"thinking","text":"The user wants me to reply with the returned status and version. Simple."}
+{"type":"text","text":"Status: `ok`  \nVersion: `0.1.0`"}
+{"type":"status","phase":"step_end","turn":1,"step":2,"usage":{"inputTokens":184,"outputTokens":33,"totalTokens":8473,"cacheReadTokens":8256}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-41cdb533-bf0e-4c42-80f9-c14260d5efb4","reason":{"kind":"completed"},"text":"Status: `ok`  \nVersion: `0.1.0`"}

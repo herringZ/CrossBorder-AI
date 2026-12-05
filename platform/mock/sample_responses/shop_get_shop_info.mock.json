@@ -1,0 +1,19 @@
+{
+  "_MOCK": true,
+  "_NOTE": "MOCK 样例响应。字段结构参考 Shopee Open Platform 官方文档《v2.shop.get_shop_info》示例；所有取值均为占位/脱敏，非真实 API 返回，未与 Shopee 联调。",
+  "_source": "https://open.shopee.com/documents/v2/v2.shop.get_shop_info?module=92&type=1",
+  "_api": "v2.shop.get_shop_info",
+  "_generated_for": "T004 Shopee 数据 API 验证",
+  "error": "",
+  "message": "",
+  "request_id": "MOCK-REQ-ID-SHOP-INFO-0001",
+  "shop_name": "MOCK_SHOP_DEMO",
+  "region": "SG",
+  "status": "NORMAL",
+  "is_cb": false,
+  "is_sip": false,
+  "merchant_id": 1000001,
+  "auth_time": 1700000000,
+  "expire_time": 1731536000,
+  "shop_fulfillment_flag": "Others"
+}

@@ -1,0 +1,48 @@
+"""Celery 应用与测试任务。
+
+启动 worker：
+    celery -A app.celery_app.celery_app worker --loglevel=info
+"""
+from __future__ import annotations
+
+from celery import Celery
+
+from app.core.config import get_settings
+
+_settings = get_settings()
+
+celery_app = Celery(
+    "crossborder",
+    broker=_settings.broker_url,
+    backend=_settings.result_backend,
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    timezone="Asia/Shanghai",
+    enable_utc=True,
+    task_track_started=True,
+    task_time_limit=600,
+    task_soft_time_limit=540,
+    result_expires=3600,
+    broker_connection_retry_on_startup=True,
+)
+
+
+@celery_app.task(name="app.tasks.ping", bind=True, max_retries=0)
+def ping_task(self) -> dict:  # noqa: ANN001
+    """阶段 0 最小测试任务：返回 pong 与 worker 主机的运行痕迹。
+
+    用于验证「Celery Worker 可以执行测试任务」这一阶段 0 完成标准。
+    """
+    import os
+    import socket
+
+    return {
+        "pong": True,
+        "task_id": self.request.id,
+        "hostname": socket.gethostname(),
+        "pid": os.getpid(),
+    }

@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.server.log
+.server.err.log
+.mcp-server.log
+.mcp-server.err.log
+smoke.log
+e2e-run.err.log

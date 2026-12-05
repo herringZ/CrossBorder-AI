@@ -1,0 +1,45 @@
+﻿================================================================================
+API v2.product.get_item_extra_info (api_id=613)
+path=/api/v2/product/get_item_extra_info  url=https://partner.shopeemobile.com/api/v2/product/get_item_extra_info  method=2 (2=GET,1=POST) is_get=0
+module=Product  rate_limit=[0, 0, 0]
+define: Use this api to get extra info of item by item_id list.
+--- request_params ---
+  item_id_list | type=int64[] | required=True | item_id list, limit [0,50]
+--- response_params ---
+  error | type=string | Indicate error type if hit error. Empty if no error happened.
+  message | type=string | Indicate error details if hit error. Empty if no error happened.
+  warning | type=string | Indicate waring details if hit error. Empty if no waring happened.
+  request_id | type=string | The identifier for an API request for error tracking.
+  response | type=object | 
+--- request_sample[cURL] ---
+curl --location --request GET 'https://partner.shopeemobile.com/api/v2/product/get_item_extra_info?partner_id=partner_id&access_token=access_token&timestamp=timestamp&sign=sign&shop_id=shop_id&item_id_list=34001,34002' 
+--- response_sample ---
+{
+    "error": "",
+    "message": "",
+    "warning": "",
+    "request_id": "175d7db49b4245e68cc0e43df07f721c",
+    "response": {
+        "item_list": [
+            {
+                "item_id": 2500139861,
+                "sale": 1,
+                "views": 2,
+                "likes": 3,
+                "rating_star": 4,
+                "comment_count": 5
+            },
+            {
+                "item_id": 2400140868,
+                "sale": 0,
+                "views": 0,
+                "likes": 0,
+                "rating_star": 0,
+                "comment_count": 0
+            }
+        ]
+    }
+}
+--- api_permission ---
+['ERP System', 'Seller In House System', 'Product Management', 'Customer Service', 'Customized APP', 'Ads Service', 'Custom APP', 'Swam ERP', 'Livestream Management', 'Ads Facil', 'Affiliate Marketing Solution Management', 'Shopee Video Management', 'Migoo']
+
