@@ -191,7 +191,7 @@
 | P2.5-004-QA | `bba7c5d` |
 | P2.5-ACCEPT | `bff5c45` |
 
-- **最终 HEAD = `bff5c45`**；`git status --short` = **clean**；`git rev-list --count HEAD` = **20**。
+- **收口后 `git status --short` = clean**；P2.5 各任务提交见上表（`8a0e5b1`…`bff5c45`）；其后仅本报告的**纯文档提交**，**不含任何 backend/代码变更**（P2.5 全阶段为文档/CI/脚本，代码版本与 P2-FIX-05 一致）。HEAD 上 `pytest qa` = **94 passed**、`pytest backend` = **53 passed / 3 skipped**。
 - **HEAD 上复跑**：`pytest qa` = **94 passed**；`pytest backend` = **53 passed / 3 skipped**（测试与最终代码版本一致，无报告/Git 冲突）。
 - 仍 **NOT VERIFIED / 未实现**：Actions 实跑、真实 MySQL8/Redis/Celery/Beat、ISV 资格、Shopee Sandbox、真实 PII 处理、SEC-P2 实现、Adapter 实现。**不得自行进入 Phase 3。**
 
