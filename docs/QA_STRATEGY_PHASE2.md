@@ -13,7 +13,7 @@
 |---|---|
 | PII 加密落库 / ORM 明文 | ✅ 已实现且 **QA 独立复核通过**（合成数据） |
 | 默认脱敏 | ✅ **已修复（P2-FIX-01）**：`get_by_order` 默认 `masked=True`（默认脱敏）；明文路径需 owner/admin + purpose + 审计（审计不含明文） |
-| >90 天清理/去标识化 | ✅ 机制实现 + 单测通过；**真实 Celery Beat 触发 NOT VERIFIED** |
+| >90 天清理/去标识化 | ✅ 机制 + **生产门控**（默认禁用，需 `PII_CLEANUP_ENABLED=true`+`PII_LEGAL_ACK` 才执行，否则 no-op+审计）+ 单测通过；**真实 Celery Beat 触发 NOT VERIFIED** |
 | PII 访问控制 + 审计 | ✅ 跨租户拒绝 + denied 审计通过；**Service 层**，无 HTTP API/角色级授权 |
 | 导出/删除（数据主体权利） | ✅ Service 通过（含审计）；**API/鉴权未暴露，待补** |
 | 禁止持久化含 PII 物流标签 | ⚠️ 仅**列名启发式**巡检通过；内容级禁存未验证 |
@@ -33,8 +33,8 @@
 | M2 | ORM 读回明文（透明解密） | ORM 属性返回明文，业务无感 | 同上（ORM 断言） | ✅ |
 | M3 | 默认脱敏 | 读取默认返回掩码（姓名/电话/地址不可逆展示） | `test_default_read_masked_true`（**断言默认 `masked=True` 且默认读取为掩码**） | ✅ 已修复(P2-FIX-01) |
 | M4 | 掩码函数正确性 | 姓名首字+*、电话仅末 3 位、地址截断+**** | `test_mask_functions_and_masked_read` | ✅ |
-| M5 | >90 天到期清理/去标识化 | 过期行 PII 清空 + 状态 `deidentified`；未到期不动 | `test_retention_deidentify_old_vs_fresh` | ✅ |
-| M6 | purge 模式 | 过期行置 `purged` 且 PII 清空 | `test_retention_purge_mode` | ✅ |
+| M5 | >90 天到期清理/去标识化 | 过期行 PII 清空 + 状态 `deidentified`；未到期不动（测试内显式开启生产门控） | `test_retention_deidentify_old_vs_fresh`（`cleanup_gate_on`） | ✅ |
+| M6 | purge 模式 | 过期行置 `purged` 且 PII 清空（测试内显式开启生产门控） | `test_retention_purge_mode`（`cleanup_gate_on`） | ✅ |
 | M7 | 清理写审计 | 每批按组织写 `pii.retention_cleanup` | 测试内断言 `audit_logs` | ✅ |
 | M8 | 访问控制（跨租户） | 按 id 跨租户 → `TenantAccessError`(403)；按订单 → `None` 不泄露存在性 | `test_cross_tenant_access_denied_and_audited` | ✅ |
 | M9 | 访问拒绝审计 | 越权读写 `pii.access_denied`(DENIED)，不含 PII 明文 | 同上 | ✅ |
@@ -45,6 +45,7 @@
 | M14 | 保留期计算 | `collected_at + 90d`（可配置） | `test_retention_expire_helper_is_90_days` | ✅ |
 | M15 | Celery Beat 注册 | `beat_schedule["pii-cleanup-daily"]` → `app.tasks.pii_cleanup` | `test_beat_task_registered` | ✅（注册）／⏳ 真实触发待验证 |
 | M16 | 密钥版本记录 | 行带 `encryption_key_version`，轮换可解密 | 模型/迁移断言；轮换依赖 `CREDENTIAL_ENCRYPTION_OLD_KEYS` | ✅（模型）／⚠️ 轮换实测待补 |
+| M17 | **生产清理门控（默认禁用）** | 默认 `PII_CLEANUP_ENABLED=false` → `run_cleanup` no-op：不删除/不改动数据，写 `pii.cleanup_skipped` 审计 | `test_cleanup_disabled_by_default_is_noop` | ✅ |
 
 ### 1.1 默认脱敏（已修复：P2-FIX-01）
 - **已修复**：`app/services/pii_service.py::PiiService.get_by_order(..., *, masked: bool = True, purpose: str | None = None)` —— **默认 `masked=True`（默认脱敏）**。
@@ -116,14 +117,14 @@
 | `docker compose -f docker-compose.yml config --quiet`（缺密钥环境） | **exit 1（fail-fast，DEP-1 已修复）** |
 | `docker compose -f docker-compose.yml config --quiet`（提供三密钥） | **exit 0** |
 
-**QA 新增可运行矩阵**：`qa/test_phase2_pii_security.py`（12 项）覆盖 M1/M2/M3(默认脱敏已修复)/M4/M5/M6/M7/M8/M9/M10/M11/M12/M13/M14/M15；Local/Cross Border 双店铺加密落库参数化（D1）。
+**QA 新增可运行矩阵**：`qa/test_phase2_pii_security.py`（13 项）覆盖 M1/M2/M3(默认脱敏已修复)/M4/M5/M6/M7/M8/M9/M10/M11/M12/M13/M14/M15/M17；Local/Cross Border 双店铺加密落库参数化（D1）。
 
 ### 4.2 待运行 / 待验证（不得计入通过）
 
 | # | 待运行/待测 | 前提 | 归属 |
 |---|---|---|---|
 | P1 | 真实 MySQL 8：`alembic upgrade head`(→0005) + 落库后 `buyer_*` 为密文（at-rest） | Docker+MySQL | Backend/QA |
-| P2 | Celery Beat 真实触发 `app.tasks.pii_cleanup`（>90 天边界、批量上限、并发、失败重试/告警） | Redis+Worker | Backend/QA |
+| P2 | Celery Beat 真实触发 `app.tasks.pii_cleanup`（>90 天边界、批量上限、并发、失败重试/告警；**须 `PII_CLEANUP_ENABLED=true` + `PII_LEGAL_ACK`，否则默认禁用 no-op**） | Redis+Worker + 法务确认 | Backend/QA |
 | P3 | ~~默认脱敏修正回归（`masked=True` 默认）~~ **已修复(P2-FIX-01)**：默认 `masked=True`，`test_default_read_masked_true` + backend 2 项回归通过 | — | ✅ 已解决 |
 | P4 | Local Shop vs Cross Border Shop：Sandbox 字段/权限差异 | Partner App/Sandbox | Platform/QA |
 | P5 | 日志/Prompt/MCP/审计 全链路 PII 泄漏扫描（注入合成 PII） | 端到端环境 | QA |

@@ -4,7 +4,7 @@
 （内存 SQLite + 合成数据，无 MySQL/Redis/网络）。覆盖矩阵维度：
 - 加密落库（库内密文）/ ORM 明文；覆盖 Local Shop 与 Cross Border Shop 两类店铺（存储层同表同加密路径）；
 - 默认脱敏（默认 masked=True，P2-FIX-01 已修复）+ 掩码函数；明文路径需 owner/admin + purpose + 审计；
-- >90 天清理/去标识化（旧清理、新保留；purge 模式）；
+- >90 天清理/去标识化（旧清理、新保留；purge 模式）；**生产门控**：默认禁用，需 `PII_CLEANUP_ENABLED=true` + `PII_LEGAL_ACK` 才执行，否则 no-op+审计；
 - PII 访问控制（跨租户）与审计；导出/删除（数据主体权利）；
 - 禁止持久化含 PII 的物流标签（列名巡检）；
 - Celery Beat 注册、90 天到期计算。
@@ -73,6 +73,16 @@ def engine(monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
 
 
+@pytest.fixture()
+def cleanup_gate_on(monkeypatch: pytest.MonkeyPatch):
+    """显式开启 PII 清理生产门控（P2-FIX-05）：PII_CLEANUP_ENABLED=true + PII_LEGAL_ACK 非空。"""
+    monkeypatch.setenv("PII_CLEANUP_ENABLED", "true")
+    monkeypatch.setenv("PII_LEGAL_ACK", "QA-LEGAL-ACK: synthetic test only")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 def _ctx(org: int = ORG_A) -> TenantContext:
     return TenantContext(organization_id=org, user_id=7, role="operator")
 
@@ -137,7 +147,7 @@ def test_default_read_masked_true(engine) -> None:
 
 # ---------------- 90 天清理 / 去标识化 ----------------
 
-def test_retention_deidentify_old_vs_fresh(engine) -> None:
+def test_retention_deidentify_old_vs_fresh(engine, cleanup_gate_on) -> None:
     with Session(engine) as s:
         old = _add(s, STORE_LOCAL, "OLD", days_ago=100)
         fresh = _add(s, STORE_LOCAL, "NEW", days_ago=1)
@@ -154,7 +164,7 @@ def test_retention_deidentify_old_vs_fresh(engine) -> None:
         assert any(a.action == "pii.retention_cleanup" for a in s2.execute(select(AuditLog)).scalars())
 
 
-def test_retention_purge_mode(engine) -> None:
+def test_retention_purge_mode(engine, cleanup_gate_on) -> None:
     with Session(engine) as s:
         rid = _add(s, STORE_CROSSBORDER, "PURGE", days_ago=200).id
         s.commit()
@@ -162,6 +172,27 @@ def test_retention_purge_mode(engine) -> None:
         s.commit()
     with Session(engine) as s2:
         assert s2.get(OrderBuyerPII, rid).status == PIIStatus.PURGED
+
+
+def test_cleanup_disabled_by_default_is_noop(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """安全语义（P2-FIX-05 生产门控）：默认禁用（PII_CLEANUP_ENABLED 未开 / PII_LEGAL_ACK 缺失）时
+    `run_cleanup` 必须 **no-op**：不删除、不改动任何数据，并写 `pii.cleanup_skipped` 审计。"""
+    monkeypatch.delenv("PII_CLEANUP_ENABLED", raising=False)
+    monkeypatch.delenv("PII_LEGAL_ACK", raising=False)
+    get_settings.cache_clear()
+    with Session(engine) as s:
+        rid = _add(s, STORE_LOCAL, "NOOP-1", days_ago=200).id  # 已过期
+        s.commit()
+    with Session(engine) as s:
+        res = PiiRetentionService(s).run_cleanup(now=datetime.utcnow(), mode="deidentify")
+        s.commit()
+        assert res.get("skipped") is True
+        assert res.get("processed") == 0
+    with Session(engine) as s2:
+        row = s2.get(OrderBuyerPII, rid)
+        assert row.status == PIIStatus.ACTIVE  # 门控生效：未被清理
+        assert row.buyer_name == NAME and row.buyer_phone == PHONE  # 数据未改动
+        assert any(a.action == "pii.cleanup_skipped" for a in s2.execute(select(AuditLog)).scalars())
 
 
 # ---------------- 访问控制 + 审计 ----------------
