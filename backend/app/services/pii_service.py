@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
@@ -20,6 +21,8 @@ from app.repositories.pii import PiiRepository
 from app.security.errors import AuthorizationError
 from app.security.tenant import TenantAccessError, TenantContext
 from app.services.audit_service import AuditService
+
+logger = logging.getLogger(__name__)
 
 # 允许读取 PII 明文（非脱敏）的受控角色；其余角色一律只能拿脱敏数据。
 _RAW_PII_ROLES = ("owner", "admin")
@@ -228,6 +231,34 @@ class PiiRetentionService:
         mode = (mode or settings.pii_cleanup_mode).lower()
         if mode not in ("deidentify", "purge"):
             raise ValueError(f"非法清理模式: {mode}")
+
+        # 生产禁用开关（fail-safe）：必须显式开启 + 法务确认凭据齐备才允许自动清理真实 PII。
+        enabled = bool(settings.pii_cleanup_enabled)
+        legal_ack = (settings.pii_legal_ack or "").strip()
+        if not enabled or not legal_ack:
+            reasons: list[str] = []
+            if not enabled:
+                reasons.append("PII_CLEANUP_ENABLED is not true")
+            if not legal_ack:
+                reasons.append("PII_LEGAL_ACK missing (legal confirmation required)")
+            if settings.app_env.strip().lower() in ("production", "prod") and not legal_ack:
+                reasons.append("production requires PII_LEGAL_ACK")
+            reason = "; ".join(reasons)
+            logger.warning("PII cleanup skipped (no-op): %s", reason)
+            self.audit.record(
+                "pii.cleanup_skipped",
+                organization_id=None,
+                object_type="order_buyer_pii",
+                detail={"reason": reason, "mode": mode},
+            )
+            self.session.flush()
+            return {
+                "mode": mode,
+                "processed": 0,
+                "skipped": True,
+                "reason": reason,
+            }
+
         limit = batch_size or settings.pii_cleanup_batch_size
 
         stmt = (

@@ -259,4 +259,7 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
 ## 8. 后续（T008 及以后）
 
 - ✅ `audit_logs` 独立事件表与 `approval_requests` 审批流（P1-005）。
+- ✅ `order_buyer_pii` 买家 PII 独立表（P2-002）；自动清理默认禁用，需 `PII_CLEANUP_ENABLED`+`PII_LEGAL_ACK`（P2-FIX-05）。
+- **规划（设计未落地）**：`stores.shop_type`（Local / Cross Border）字段与 capabilities 设计，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)（Alembic 草案，未应用）。
+- PII 导出/删除受控 API（SEC-P2，仅设计，见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)）。
 - 数据保留/归档、软删除策略、分区与索引优化按真实数据量再评估。

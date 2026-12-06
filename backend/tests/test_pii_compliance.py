@@ -52,6 +52,9 @@ def engine(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", "p2-002-encryption-passphrase")
     monkeypatch.setenv("LICENSE_CODE_PEPPER", "p2-002-pepper")
     monkeypatch.setenv("AUTH_JWT_SECRET", "p2-002-jwt")
+    # 默认开启清理开关供“清理逻辑”测试使用；生产禁用/缺法务确认测试会覆盖此设置。
+    monkeypatch.setenv("PII_CLEANUP_ENABLED", "true")
+    monkeypatch.setenv("PII_LEGAL_ACK", "unit-test-legal-ack")
     get_settings.cache_clear()
 
     eng = create_engine(
@@ -154,6 +157,60 @@ def test_retention_cleanup_purge_mode(engine) -> None:
         s.commit()
     with Session(engine) as s2:
         assert s2.get(OrderBuyerPII, rid).status == PIIStatus.PURGED
+
+
+def test_cleanup_disabled_by_default_is_noop(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PII_CLEANUP_ENABLED", raising=False)
+    monkeypatch.delenv("PII_LEGAL_ACK", raising=False)
+    get_settings.cache_clear()
+    with Session(engine) as s:
+        old = _add_pii(s, order="TW-DISABLED", days_ago=200)
+        s.commit()
+        rid = old.id
+        result = PiiRetentionService(s).run_cleanup(now=datetime.utcnow(), mode="deidentify")
+        s.commit()
+        assert result["skipped"] is True
+        assert result["processed"] == 0
+        assert "PII_CLEANUP_ENABLED" in result["reason"]
+    with Session(engine) as s2:
+        row = s2.get(OrderBuyerPII, rid)
+        assert row.status == PIIStatus.ACTIVE  # 未被清理
+        assert row.buyer_name == SECRET_NAME
+        acts = [a.action for a in s2.execute(select(AuditLog)).scalars()]
+        assert "pii.cleanup_skipped" in acts
+
+
+def test_cleanup_requires_legal_ack(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PII_CLEANUP_ENABLED", "true")
+    monkeypatch.delenv("PII_LEGAL_ACK", raising=False)
+    get_settings.cache_clear()
+    with Session(engine) as s:
+        old = _add_pii(s, order="TW-NOACK", days_ago=200)
+        s.commit()
+        rid = old.id
+        result = PiiRetentionService(s).run_cleanup(now=datetime.utcnow(), mode="deidentify")
+        s.commit()
+        assert result["skipped"] is True and result["processed"] == 0
+        assert "PII_LEGAL_ACK" in result["reason"]
+    with Session(engine) as s2:
+        assert s2.get(OrderBuyerPII, rid).status == PIIStatus.ACTIVE
+
+
+def test_cleanup_production_requires_legal_ack(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("PII_CLEANUP_ENABLED", "true")
+    monkeypatch.delenv("PII_LEGAL_ACK", raising=False)
+    get_settings.cache_clear()
+    with Session(engine) as s:
+        old = _add_pii(s, order="TW-PROD-NOACK", days_ago=200)
+        s.commit()
+        rid = old.id
+        result = PiiRetentionService(s).run_cleanup(now=datetime.utcnow(), mode="purge")
+        s.commit()
+        assert result["skipped"] is True and result["processed"] == 0
+        assert "production requires PII_LEGAL_ACK" in result["reason"]
+    with Session(engine) as s2:
+        assert s2.get(OrderBuyerPII, rid).status == PIIStatus.ACTIVE
 
 
 def test_access_control_and_audit(engine) -> None:

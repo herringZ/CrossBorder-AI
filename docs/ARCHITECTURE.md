@@ -183,6 +183,9 @@ flowchart LR
 - 定时：Celery Beat `app.tasks.pii_cleanup`（每日 03:00）到期删除/永久去标识化。
 - 迁移：`0005_buyer_pii`。
 - 约束：不持久化含 PII 的物流标签；90 天仅作用于 PII，不连带删除订单业务数据（官方原文适用范围 **NOT VERIFIED**，见 [`SHOPEE_TW_DATA_PROTECTION.md`](SHOPEE_TW_DATA_PROTECTION.md)）。
+- **生产禁用自动清理（P2-FIX-05，已实现）**：`PiiRetentionService.run_cleanup` 默认禁用，需 `PII_CLEANUP_ENABLED=true` + `PII_LEGAL_ACK` 齐备才执行；缺失则 no-op + `pii.cleanup_skipped` 审计 + WARN。
+- **导出/删除权限设计（SEC-P2，仅设计）**：owner/admin + 租户隔离 + 二次确认 + 申请人≠审批人审批流 + 审计，见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)。
+- **shop_type 模型设计（仅设计）**：Store 增加 `shop_type`(local/cross_border) 与 capabilities 抽象，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)（未实现商品/订单同步）。
 
 ## 4. 运行拓扑（Docker Compose）
 
@@ -224,6 +227,8 @@ flowchart LR
 - ✅ 统一认证中间件与多租户隔离 403（P1-003，见 §3.3）。
 - ✅ 审计日志与审批流（P1-005，见 §3.4）。
 - ✅ 台湾站 PII 合规（P2-002，见 §3.5）。
+- PII 导出/删除受控 API（SEC-P2）——仅设计，见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)，待后续实现。
+- `shop_type`（Local/Cross Border）模型落地——仅设计，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)，未实现商品/订单同步。
 - MCP Server 接入与工具注册（T002，由 DSH Agent 主笔）。
 - Shopee 同步引擎与 OAuth（Platform Agent）：OAuth 安全层已落地于 `platform/crossborder_oauth/`（P1-006，见 §3.5）；HTTP 回调路由接线与同步引擎待后续。
 - Service 层业务实现（订单/商品同步、店铺管理）——阶段 0 不实现。

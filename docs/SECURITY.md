@@ -124,6 +124,12 @@
 - **数据主体权利**：`export_subject_pii`（导出）、`delete_subject_pii`（删除并置 purged）。
 - 状态：机制已实现并以合成数据单测验证；真实 PII 处理/真实清洗/真实 MySQL/Celery 触发 **NOT VERIFIED**（无凭证/Sandbox/Docker）。
 
+### 6.5 PII 导出/删除权限设计与生产禁用开关（P2-FIX-05）
+
+- **导出/删除 API 权限设计**（SEC-P2，**仅设计未实现**）：仅 `owner/admin`；租户隔离；**二次确认**（confirm+reason+step-up）；**职责分离审批**（申请人≠审批人，复用 `ApprovalService`/`ApprovalGuard`）；全过程写 `audit_logs`（不含 PII 明文）。详见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)。
+- **自动清理生产禁用开关**（已实现）：`PiiRetentionService.run_cleanup` 默认 **disabled**；必须 `PII_CLEANUP_ENABLED=true` **且** `PII_LEGAL_ACK=<法务确认凭据>` 齐备才执行；缺失时 **no-op** + `pii.cleanup_skipped` 审计 + WARN 日志。**严禁在无法务确认时对真实 PII 启用自动清理。**
+- 配置：`PII_CLEANUP_ENABLED`(默认 false)、`PII_LEGAL_ACK`(默认空)、`PII_RETENTION_DAYS`(90)、`PII_CLEANUP_MODE`(deidentify)。
+
 ## 7. 传输 / 会话 / 容器
 
 - 生产强制 HTTPS（反代终止 TLS）；Cookie `HttpOnly/Secure/SameSite`。
@@ -157,6 +163,8 @@
 | 90 天到期清理/去标识化（合成数据） | **已验证逻辑**；真实定时运行 **NOT VERIFIED** |
 | 不持久化物流标签（巡检测试） | **已验证**（无标签字段） |
 | 90 天规则官方原文适用范围 | **NOT VERIFIED**（官方 SPA 抓不到正文，须回填官方 URL） |
+| PII 自动清理生产禁用开关（PII_CLEANUP_ENABLED + PII_LEGAL_ACK 缺一即 no-op + 审计） | **已验证**（pytest） |
+| PII 导出/删除 API 权限设计（SEC-P2） | **仅设计**（P2_SECURITY_REVIEW.md），未实现 |
 | 真实 MySQL 8 加密列落库 | **未验证**（本机无 MySQL，见迁移说明） |
 
 ## 9. OAuth 安全加固（P1-006，实现）

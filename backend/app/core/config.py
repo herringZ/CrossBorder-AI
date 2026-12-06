@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # 到期处理模式：deidentify（永久去标识化）或 purge（清除）。
     pii_cleanup_mode: str = "deidentify"
     pii_cleanup_batch_size: int = 500
+    # 生产禁用开关：默认 False（禁用自动清理）。必须同时设置
+    # PII_CLEANUP_ENABLED=true 与 PII_LEGAL_ACK=<法务确认凭据> 才启用自动清理。
+    pii_cleanup_enabled: bool = False
+    pii_legal_ack: str | None = None
 
     # --- 安全 / 加密（必须由环境变量注入，不硬编码；repr 隐藏值防日志泄漏）---
     # 平台 Token 对称加密主密钥（Fernet key 或任意口令，内部会规范化）。
