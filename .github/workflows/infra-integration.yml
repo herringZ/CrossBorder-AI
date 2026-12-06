@@ -44,6 +44,7 @@ jobs:
   infra:
     name: infra-integration (MySQL8 + Redis7 + Backend + Worker)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     services:
       mysql:
@@ -73,6 +74,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Preflight - required secrets present
+        run: |
+          missing=0
+          for v in CREDENTIAL_ENCRYPTION_KEY LICENSE_CODE_PEPPER AUTH_JWT_SECRET; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing required secret env $v (set secrets.CI_$v)"
+              missing=1
+            fi
+          done
+          if [ "$missing" = "1" ]; then
+            echo "Refusing to run infra tests without required secrets (fail-closed)."
+            exit 1
+          fi
+          echo "Required secrets present."
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v5
