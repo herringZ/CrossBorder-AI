@@ -22,6 +22,7 @@ from app.models.enums import (
     OrganizationStatus,
     PIIStatus,
     Platform,
+    ShopType,
     StoreStatus,
     SyncJobStatus,
     SyncJobType,
@@ -71,4 +72,5 @@ __all__ = [
     "ApprovalStatus",
     "AuditResult",
     "PIIStatus",
+    "ShopType",
 ]

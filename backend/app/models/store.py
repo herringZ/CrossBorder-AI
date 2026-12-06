@@ -7,7 +7,7 @@ from sqlalchemy import BigInteger, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.models.enums import Platform, StoreStatus, sa_enum
+from app.models.enums import Platform, ShopType, StoreStatus, sa_enum
 from app.models.mixins import AuditMixin, TenantMixin
 
 if TYPE_CHECKING:
@@ -37,6 +37,16 @@ class Store(TenantMixin, AuditMixin, Base):
     # 平台侧店铺 ID（如 Shopee shop_id）
     external_store_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     region: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # 店铺经营形态（P2.6-002）：默认 unknown，现有数据迁移为 unknown，禁止猜测真实类型
+    shop_type: Mapped[ShopType] = mapped_column(
+        sa_enum(ShopType),
+        nullable=False,
+        default=ShopType.UNKNOWN,
+        server_default=ShopType.UNKNOWN.value,
+        index=True,
+    )
+    # 跨境店 merchant_id（可空；本地店通常 NULL；由 get_shop_info 回填，本期不强填）
+    merchant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[StoreStatus] = mapped_column(
         sa_enum(StoreStatus),
         nullable=False,

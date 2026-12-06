@@ -130,3 +130,11 @@ class PIIStatus(str, enum.Enum):
     ACTIVE = "active"
     DEIDENTIFIED = "deidentified"
     PURGED = "purged"
+
+
+class ShopType(str, enum.Enum):
+    """店铺经营形态（P2.6-002）。"""
+
+    LOCAL = "local"
+    CROSS_BORDER = "cross_border"
+    UNKNOWN = "unknown"  # 默认/未知；现有数据迁移一律回填 unknown，禁止猜测
