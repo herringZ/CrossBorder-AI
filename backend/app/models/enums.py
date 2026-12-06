@@ -47,6 +47,11 @@ class StoreStatus(str, enum.Enum):
     ACTIVE = "active"
     INACTIVE = "inactive"
     UNAUTHORIZED = "unauthorized"
+    # P2.6-002-03 店铺授权状态机
+    AUTHORIZING = "authorizing"
+    AUTHORIZED = "authorized"
+    EXPIRED = "expired"
+    REVOKED = "revoked"
 
 
 class AccountType(str, enum.Enum):
@@ -58,6 +63,7 @@ class AccountType(str, enum.Enum):
 class AccountStatus(str, enum.Enum):
     CONNECTED = "connected"
     EXPIRED = "expired"
+    INVALID = "invalid"
     REVOKED = "revoked"
 
 

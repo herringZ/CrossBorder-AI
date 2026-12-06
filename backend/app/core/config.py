@@ -58,6 +58,20 @@ class Settings(BaseSettings):
     pii_cleanup_enabled: bool = False
     pii_legal_ack: str | None = None
 
+    # --- 平台级应用凭证（Partner ID/Key，由平台统一；不要求卖家提供）---
+    # 与店铺 Token 分离；仅服务端内部使用，不进日志/响应。
+    shopee_partner_id: str | None = Field(default=None, repr=False)
+    shopee_partner_key: str | None = Field(default=None, repr=False)
+
+    # --- Token 自动刷新（P2.6-002-05）---
+    token_refresh_enabled: bool = False
+    token_refresh_skew_seconds: int = 300
+    token_refresh_lock_ttl_seconds: int = 60
+    token_refresh_backoff_base_seconds: int = 30
+    token_refresh_backoff_max_seconds: int = 3600
+    token_refresh_batch_size: int = 100
+    token_refresh_state_ttl_seconds: int = 604800
+
     # --- 安全 / 加密（必须由环境变量注入，不硬编码；repr 隐藏值防日志泄漏）---
     # 平台 Token 对称加密主密钥（Fernet key 或任意口令，内部会规范化）。
     credential_encryption_key: str | None = Field(default=None, repr=False)

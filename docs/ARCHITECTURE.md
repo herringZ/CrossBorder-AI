@@ -191,6 +191,13 @@ flowchart LR
 - **导出/删除权限设计（SEC-P2，仅设计）**：owner/admin + 租户隔离 + 二次确认 + 申请人≠审批人审批流 + 审计，见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)。
 - **shop_type 模型设计（仅设计）**：Store 增加 `shop_type`(local/cross_border) 与 capabilities 抽象，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)（未实现商品/订单同步）。
 
+## 3.6 平台凭证与店铺授权服务（P2.6-002-03）
+
+- 服务：`app/services/platform_credential_service.py`（token 加密存取/状态/到期/刷新前置，DTO 掩码无明文）、`app/services/store_authorization_service.py`（店铺授权状态机 UNAUTHORIZED→AUTHORIZING→AUTHORIZED→EXPIRED/REVOKED）、`app/services/platform_app_credentials.py`（平台级 Partner ID/Key，卖家不提供，与店铺 token 分离）。
+- Repository：`app/repositories/platform_credential.py`（TenantScopedRepository）。
+- 模型：`PlatformCredential`（`EncryptedString` 加密、`encryption_key_version`）、`Store`（`shop_type`/`merchant_id`）；`AccountStatus` 扩展 `invalid`，`StoreStatus` 扩展 `authorizing/authorized/expired/revoked`（VARCHAR，无 schema 变更）。
+- 安全：DTO/日志/响应绝不含明文 Token/Secret；跨租户经 `assert_tenant_access`/TenantScopedRepository 403。
+
 ## 4. 运行拓扑（Docker Compose）
 
 | 服务 | 镜像 | 作用 | 端口 |

@@ -100,6 +100,20 @@
 - **失败语义**：未认证 401；成员不存在/禁用/退组/角色无效/组织非激活 403；组织不存在 **404 `organization_not_found`**（与越权可区分）。
 - 客户端 `X-Organization-Id` 一律忽略；org 由 token 提示的 org（经成员校验）或唯一 ACTIVE 成员关系解析。
 
+### 5.4 平台凭证与店铺授权服务（P2.6-002-03）
+
+- **平台凭证**：`app/services/platform_credential_service.py::PlatformCredentialService`
+  - 加解密复用 `EncryptedString` 列（底层 `core.crypto`），**库内密文**；`get_plaintext_internal()` 仅供服务端内部（刷新）使用。
+  - 状态：`connected / expired / invalid / revoked`（`AccountStatus` 扩展 `invalid`）；`expires_at` 判定生效状态；`refresh_precheck()` 返回 `should_refresh/reason`（不含 secret）。
+  - **DTO 仅 status/expires_at/rotated_at/encryption_key_version/masked_value，绝不返回明文 Token/Secret**；异常消息不含 token/内部细节。
+- **店铺授权状态机**：`app/services/store_authorization_service.py::StoreAuthorizationService`
+  - `UNAUTHORIZED → AUTHORIZING → AUTHORIZED → EXPIRED/REVOKED`；EXPIRED/REVOKED 可重授权；`unbind()` 置 `UNAUTHORIZED`；非法流转抛 `InvalidAuthorizationTransition`。
+  - DTO 仅 `status/shop_type/has_merchant_id`（不含 merchant_id 明文/凭证）。
+- **平台级应用凭证**：`app/services/platform_app_credentials.py::PlatformAppCredentialService`
+  - Partner ID/Key 由**平台统一配置**（`SHOPEE_PARTNER_ID`/`SHOPEE_PARTNER_KEY`，`repr=False`），**不要求卖家提供**，与店铺 Token 分离；`get_masked()` 只返回掩码/存在布尔，`require()` 仅内部使用，缺失 fail-closed。
+- 租户隔离：PlatformAccount/Store 访问经 `assert_tenant_access`/`TenantScopedRepository`；跨租户 403。
+- 说明：`AccountStatus`/`StoreStatus` 新增取值写入既有 VARCHAR 列（`native_enum=False`），**无 schema 变更、无需迁移**。
+
 ## 6. 审计与审批（P1-005）
 
 ### 6.1 独立审计日志 `audit_logs`
@@ -178,6 +192,10 @@
 | SEC-1 禁用/退组/角色降级即时生效 | **已验证**（pytest） |
 | SEC-1 组织不存在 404 / 组织非激活 403 / 伪造 X-Organization-Id 忽略 | **已验证**（pytest） |
 | SEC-1 缓存（短 TTL≤30s + 失效，避免残留） | **已验证**（pytest 缓存残留/失效用例） |
+| 平台凭证加密落库/解密 + DTO 掩码无明文 | **已验证**（pytest `test_credential_auth_services.py`） |
+| 凭证状态/到期判定/刷新前置/非法流转 | **已验证**（pytest） |
+| 店铺授权状态机（合法/非法流转/解绑/重授权） | **已验证**（pytest） |
+| 平台应用凭证掩码/内部 require/缺失 fail-closed + 与店铺 token 分离 | **已验证**（pytest） |
 | 真实 MySQL 8 加密列落库 | **未验证**（本机无 MySQL，见迁移说明） |
 
 ## 9. OAuth 安全加固（P1-006，实现）
