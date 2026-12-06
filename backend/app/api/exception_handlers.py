@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.security.approval import ApprovalRequiredError
 from app.security.errors import AuthenticationError, AuthorizationError
+from app.security.membership import OrganizationNotFoundError
 from app.security.tenant import TenantAccessError
 from app.services.approval_service import InvalidApprovalTransition
 
@@ -58,4 +59,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=409,
             content={"detail": str(exc) or "非法状态流转", "code": "invalid_transition"},
+        )
+
+    @app.exception_handler(OrganizationNotFoundError)
+    async def _handle_org_not_found(
+        request: Request, exc: OrganizationNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=404,
+            content={"detail": str(exc) or "组织不存在", "code": "organization_not_found"},
         )

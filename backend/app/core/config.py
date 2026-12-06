@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     auth_jwt_audience: str | None = None
     # 时钟偏移容忍（秒）。
     auth_leeway_seconds: int = 30
+    # SEC-1 成员实时校验缓存（若启用，须短 TTL ≤30s 且可失效；默认关闭=每次实时查库）。
+    membership_cache_enabled: bool = False
+    membership_cache_ttl_seconds: int = 30
 
     @property
     def broker_url(self) -> str:

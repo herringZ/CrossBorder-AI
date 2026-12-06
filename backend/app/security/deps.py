@@ -1,24 +1,31 @@
-"""FastAPI 认证/授权依赖。"""
+"""FastAPI 认证/授权依赖（SEC-1：每请求实时成员校验）。"""
 from __future__ import annotations
 
 from fastapi import Depends, Request
+from sqlalchemy.orm import Session
 
-from app.security.context import get_current_tenant_context
+from app.db.session import get_db
+from app.security.context import set_current_tenant_context
 from app.security.errors import AuthenticationError
+from app.security.membership import TokenIdentity, resolve_tenant_context
 from app.security.tenant import TenantAccessError, TenantContext
 
 
-def get_tenant_context(request: Request) -> TenantContext:
-    """从请求作用域获取 TenantContext（中间件注入），缺失则 401。
+async def get_tenant_context(request: Request, db: Session = Depends(get_db)) -> TenantContext:
+    """解析身份并**实时校验成员关系**，返回权威 TenantContext。
 
-    优先读 request.state（中间件写入），其次回退 contextvar。
+    - 缺失身份（未认证）→ 401
+    - 成员不存在/禁用/退组/角色无效/组织非激活 → 403
+    - 组织不存在 → 404（OrganizationNotFoundError 处理器）
+    - org/role 以 DB 实时结果为准，忽略客户端 X-Organization-Id。
     """
-    ctx = getattr(request.state, "tenant_context", None)
-    if ctx is None:
-        ctx = get_current_tenant_context()
-    if ctx is None:
+    identity: TokenIdentity | None = getattr(request.state, "token_identity", None)
+    if identity is None:
         raise AuthenticationError("缺少认证上下文")
-    return ctx
+    context = resolve_tenant_context(db, identity)
+    request.state.tenant_context = context
+    set_current_tenant_context(context)
+    return context
 
 
 def require_role(*roles: str):

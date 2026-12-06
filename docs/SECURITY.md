@@ -73,8 +73,8 @@
 ### 5.1 认证中间件（JWT / HS256，P1-003）
 
 - 位置：`backend/app/middleware/auth.py`（纯 ASGI 中间件）、`backend/app/security/{jwt,auth,context,deps,errors}.py`。
-- 流程：读取 `Authorization: Bearer <jwt>` → 校验 HS256 签名与 `exp/nbf/iat`（可选 `iss/aud`）→ 构造 `TenantContext` → 注入 `request.state.tenant_context` **与 contextvar** → 请求结束重置。
-- 身份与租户**只取自 token claims**（`sub` / `org` / `role`）；**绝不接受客户端传入的租户标识**（已加测试：伪造 `X-Organization-Id` 无效）。
+- 流程：读取 `Authorization: Bearer <jwt>` → 校验 HS256 签名与 `exp/nbf/iat`（可选 `iss/aud`）→ 产出 **`TokenIdentity`（仅 user_id 可信；org/role 仅提示）** → 由 `get_tenant_context` 经 **SEC-1 实时成员校验**解析权威 `TenantContext` → `request.state.tenant_context` 与 contextvar。
+- 身份与租户：**JWT 内 org/role 不作为权威**；org/role 以服务端实时查询 `organization_members`/`organizations` 为准；**绝不接受客户端传入的租户标识**（`X-Organization-Id` 忽略，已加测试）。
 - 缺失凭证：中间件放行（公共路由可用），受保护路由由 `get_tenant_context` 依赖返回 **401**；非法/过期/签名错误：**401**（`AUTH_JWT_SECRET` 未配置时 fail-closed 一律 401）。
 - 密钥：`AUTH_JWT_SECRET`（环境变量），算法 `AUTH_JWT_ALGORITHM`（默认 HS256）。HS256 为**标准库实现**，未引入新依赖；RS256/完整 JWT 库需引入 PyJWT（交环境任务）。
 - 依赖：`get_tenant_context`（必需上下文）、`require_role(*roles)`（RBAC）。
@@ -82,7 +82,7 @@
 ### 5.2 租户强制过滤与状态码
 
 - 位置：`backend/app/security/tenant.py`。
-- `TenantContext`：由认证中间件根据 token 构造（`organization_id`、`user_id`、`role`），**不来自请求体/查询参数**。
+- `TenantContext`：由 **SEC-1 实时成员校验**根据 JWT `user_id` + DB `organization_members`/`organizations` 构造（`organization_id`、`user_id`、`role`），**不来自请求体/查询参数**。
 - `assert_tenant_access(ctx, obj)`：对象 `organization_id` 与上下文不一致 → `TenantAccessError`。
 - `TenantScopedRepository`：业务 Repository 基类；`list()` 自动追加 `WHERE organization_id = ctx.organization_id`；`get()` 读取后校验归属；`add()` 强制归属当前租户；另提供 `get_scoped()`（严格按租户过滤，跨租户当不存在）。**任何绕过该层的直查都视为越权缺陷。**
 - **状态码语义（统一异常处理器 `app/api/exception_handlers.py`）**：
@@ -90,6 +90,15 @@
   - `TenantAccessError` / `AuthorizationError` → **403**（跨租户 / 角色不足）
   - 对象不存在 → **404**（与 403 可区分）
 - 角色：`owner/admin/operator/viewer`（`organization_members.role`），`require_role()` 做 RBAC 粗粒度控制。
+
+### 5.3 SEC-1 组织成员实时校验（每请求）
+
+- 位置：`backend/app/security/membership.py`（`TokenIdentity` / `resolve_tenant_context` / `MembershipCache`）、`app/security/deps.py::get_tenant_context`、`app/middleware/auth.py`（仅解析身份）。
+- 规则：以 JWT `user_id`（`sub`）为**唯一可信身份**；实时查 `organization_members`（user_id+organization_id）+ `organizations.status`，校验成员 `ACTIVE`、`role ∈ {owner,admin,operator,viewer}`、组织 `ACTIVE`；**org/role 以 DB 为准，禁止只信 JWT**。
+- **即时生效**：成员被禁用/退组/角色降级后，旧 JWT 下一请求即被拒（默认每次实时查库，无缓存）。
+- **缓存（可选）**：`MEMBERSHIP_CACHE_ENABLED`（默认 false）；启用时 `MEMBERSHIP_CACHE_TTL_SECONDS`（默认 30，≤30s），并提供 `membership_cache.invalidate(organization_id,user_id)`；测试覆盖“缓存残留 + 失效后立即拒绝”。
+- **失败语义**：未认证 401；成员不存在/禁用/退组/角色无效/组织非激活 403；组织不存在 **404 `organization_not_found`**（与越权可区分）。
+- 客户端 `X-Organization-Id` 一律忽略；org 由 token 提示的 org（经成员校验）或唯一 ACTIVE 成员关系解析。
 
 ## 6. 审计与审批（P1-005）
 
@@ -165,6 +174,10 @@
 | 90 天规则官方原文适用范围 | **NOT VERIFIED**（官方 SPA 抓不到正文，须回填官方 URL） |
 | PII 自动清理生产禁用开关（PII_CLEANUP_ENABLED + PII_LEGAL_ACK 缺一即 no-op + 审计） | **已验证**（pytest） |
 | PII 导出/删除 API 权限设计（SEC-P2） | **仅设计**（P2_SECURITY_REVIEW.md），未实现 |
+| SEC-1 成员实时校验：JWT role/org 不可信（以 DB 为准） | **已验证**（pytest `test_membership_enforcement.py`） |
+| SEC-1 禁用/退组/角色降级即时生效 | **已验证**（pytest） |
+| SEC-1 组织不存在 404 / 组织非激活 403 / 伪造 X-Organization-Id 忽略 | **已验证**（pytest） |
+| SEC-1 缓存（短 TTL≤30s + 失效，避免残留） | **已验证**（pytest 缓存残留/失效用例） |
 | 真实 MySQL 8 加密列落库 | **未验证**（本机无 MySQL，见迁移说明） |
 
 ## 9. OAuth 安全加固（P1-006，实现）

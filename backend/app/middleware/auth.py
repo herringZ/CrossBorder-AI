@@ -1,11 +1,10 @@
 """统一认证中间件（纯 ASGI）。
 
-- 从 `Authorization: Bearer <jwt>` 解析身份（服务端可信来源）。
-- 校验通过后把 TenantContext 写入 `scope["state"]`（request.state）与 contextvar。
-- token 缺失：不在此拦截（交由 `get_tenant_context` 依赖对受保护路由返回 401），
-  以便 /health 等公共路由可用。
+- 从 `Authorization: Bearer <jwt>` 解析**身份**（仅 user_id 可信；org/role 为提示）。
+- 校验通过后把 `TokenIdentity` 写入 `scope["state"]["token_identity"]`。
+- 真正的 org/role 由 `get_tenant_context` 依赖经 SEC-1 成员实时校验（DB）解析。
+- token 缺失：放行到下游（公共路由可用；受保护路由由依赖返回 401）。
 - token 非法/过期：直接 401。
-- **organization_id 只来自 token**，不接受任何客户端传入的租户标识。
 """
 from __future__ import annotations
 
@@ -14,11 +13,7 @@ import json
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.security.auth import authenticate_bearer_token, extract_bearer_token
-from app.security.context import (
-    reset_current_tenant_context,
-    set_current_tenant_context,
-)
+from app.security.auth import decode_token_identity, extract_bearer_token
 from app.security.errors import AuthenticationError
 
 
@@ -36,23 +31,18 @@ class AuthMiddleware:
         state = scope.setdefault("state", {})
 
         if token is None:
-            # 未携带凭证：放行到下游（公共路由可用；受保护路由由依赖返回 401）。
-            state["tenant_context"] = None
+            state["token_identity"] = None
             await self.app(scope, receive, send)
             return
 
         try:
-            context = authenticate_bearer_token(token)
+            identity = decode_token_identity(token)
         except AuthenticationError as exc:
             await self._reject(send, 401, str(exc))
             return
 
-        state["tenant_context"] = context
-        token_reset = set_current_tenant_context(context)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            reset_current_tenant_context(token_reset)
+        state["token_identity"] = identity
+        await self.app(scope, receive, send)
 
     async def _reject(self, send: Send, status: int, detail: str) -> None:
         body = json.dumps(

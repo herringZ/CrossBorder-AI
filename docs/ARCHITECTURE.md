@@ -114,28 +114,32 @@ flowchart LR
 - 认证/租户上下文由各自入口构造为 `TenantContext` 后传入 Service；Service 内部不做协议判断。
 - Agent 通过 MCP 工具访问业务数据，**不得直连数据库、不得接触 Token 明文**。
 
-## 3.3 认证中间件与多租户请求链路（P1-003）
+## 3.3 认证中间件与多租户请求链路（P1-003 + SEC-1 实时成员校验）
 
 ```mermaid
 flowchart LR
     REQ[HTTP 请求] --> MW[AuthMiddleware]
     MW -->|Authorization: Bearer JWT| VERIFY[verify HS256]
-    VERIFY -->|ok| CTX[TenantContext -> request.state + contextvar]
+    VERIFY -->|ok| ID[TokenIdentity: user_id（org/role 仅提示）]
     VERIFY -->|invalid| E401[401]
-    CTX --> DEP[get_tenant_context 依赖]
-    DEP --> SVC[Service]
+    ID --> DEP[get_tenant_context 依赖]
+    DEP --> MEM[SEC-1 实时查 organization_members + organizations]
+    MEM -->|成员/角色/组织无效| E403[403]
+    MEM -->|组织不存在| E404[404 organization_not_found]
+    MEM --> CTX[权威 TenantContext -> request.state + contextvar]
+    CTX --> SVC[Service]
     SVC --> REPO[TenantScopedRepository —— WHERE organization_id = ctx]
-    REPO -->|跨租户存在| E403[403 TenantAccessError]
-    REPO -->|不存在| E404[404]
+    REPO -->|跨租户存在| E403
 ```
 
-- **统一入口**：`app/middleware/auth.py`（纯 ASGI）解析 `Authorization: Bearer <jwt>`，校验 HS256 签名与 `exp/nbf/iat/iss/aud`，构造 `TenantContext` 并写入 `request.state` 与 contextvar；缺失 token 时放行（公共路由如 /health 可用），受保护路由由依赖拦截。
-- **身份来源可信**：`organization_id` 只取 token claims（`org`/`organization_id`），**绝不接受客户端请求头/参数传入的租户标识**。
-- **依赖注入**：`get_tenant_context` 读取请求作用域上下文；`require_role(*roles)` 做 RBAC。
+- **统一入口**：`app/middleware/auth.py`（纯 ASGI）解析 `Authorization: Bearer <jwt>`，校验 HS256 签名与 `exp/nbf/iat/iss/aud`，只产出 `TokenIdentity(user_id)`（org/role 仅作提示）；缺失 token 放行公共路由，受保护路由由依赖拦截。
+- **SEC-1 实时成员校验**：`app/security/membership.py` + `get_tenant_context` 在**每个受保护请求**以 JWT `user_id` 为唯一可信身份，实时查 `organization_members`(user_id+org) 与 `organizations.status`，校验成员 `ACTIVE`、角色有效、组织 `ACTIVE`；**org/role 以 DB 为准**，禁止只信 JWT。
+- **即时生效**：成员禁用/退组/角色降级后旧 JWT 下次请求即拒绝（默认每次实时查库）。
+- **缓存（可选）**：`MEMBERSHIP_CACHE_ENABLED`（默认关闭）；启用时短 TTL `MEMBERSHIP_CACHE_TTL_SECONDS`（默认 30s，≤30）且提供 `membership_cache.invalidate(org,user)`，避免禁用后权限残留。
+- **失败语义**：未认证 401；成员无效/禁用/退组/角色不足/组织非激活 403；组织不存在 404（`organization_not_found`，与越权可区分）。
 - **强制租户过滤**：`TenantScopedRepository` 的 `list()` 自动 `WHERE organization_id = ctx`；`get()` 读取后校验归属。
-- **状态码语义**：`AuthenticationError` → **401**；`TenantAccessError`（跨租户/角色不足）→ **403**；对象不存在 → **404**（与 403 可区分）。
 - 新增 API：`GET /api/v1/whoami`（身份自省）、`GET /api/v1/stores`、`GET /api/v1/stores/{id}`（租户隔离示例）。
-- 说明：本项目 JWT 校验为 HS256 标准库实现（无新增依赖）；如需 RS256/ES256 或完整 JWT 库，需引入 PyJWT/python-jose（交环境任务处理）。
+- 说明：JWT 校验为 HS256 标准库实现（无新增依赖）；RS256 留 Phase2。
 
 ## 3.4 审计日志与审批流（P1-005）
 

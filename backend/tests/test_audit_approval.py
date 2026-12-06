@@ -25,11 +25,12 @@ from app.db.session import get_db
 from app.main import app
 from app.models.approval import ApprovalRequest
 from app.models.audit import AuditLog
-from app.models.enums import ApprovalStatus
-from app.models.organization import Organization
+from app.models.enums import ApprovalStatus, MemberRole, MemberStatus
+from app.models.organization import Organization, OrganizationMember
 from app.models.user import User
 from app.security.approval import ApprovalRequiredError, requires_approval
 from app.security.jwt import encode_hs256
+from app.security.membership import membership_cache
 from app.security.tenant import TenantContext
 from app.services.approval_service import ApprovalService
 from app.services.audit_service import AuditService
@@ -58,11 +59,26 @@ def env_engine(monkeypatch: pytest.MonkeyPatch):
                 Organization(id=ORG_B, name="Org B", slug="org-b"),
                 User(id=7, email="op-a@example.com"),
                 User(id=8, email="admin-a@example.com"),
+                # SEC-1：成员实时校验所需
+                OrganizationMember(
+                    id=1, organization_id=ORG_A, user_id=7,
+                    role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE,
+                ),
+                OrganizationMember(
+                    id=2, organization_id=ORG_A, user_id=8,
+                    role=MemberRole.ADMIN, status=MemberStatus.ACTIVE,
+                ),
+                OrganizationMember(
+                    id=3, organization_id=ORG_B, user_id=8,
+                    role=MemberRole.ADMIN, status=MemberStatus.ACTIVE,
+                ),
             ]
         )
         s.commit()
+    membership_cache.clear()
     yield engine
     engine.dispose()
+    membership_cache.clear()
     get_settings.cache_clear()
 
 

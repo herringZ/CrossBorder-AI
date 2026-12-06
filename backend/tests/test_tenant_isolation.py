@@ -25,10 +25,11 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models.enums import Platform, StoreStatus
-from app.models.organization import Organization
+from app.models.enums import MemberRole, MemberStatus, Platform, StoreStatus
+from app.models.organization import Organization, OrganizationMember
 from app.models.store import Store
 from app.security.jwt import encode_hs256
+from app.security.membership import membership_cache
 
 TEST_SECRET = "unit-test-jwt-secret-please-change"
 ORG_A = 1
@@ -58,6 +59,15 @@ def client(monkeypatch: pytest.MonkeyPatch):
             [
                 Organization(id=ORG_A, name="Org A", slug="org-a"),
                 Organization(id=ORG_B, name="Org B", slug="org-b"),
+                # SEC-1：user 7 在 A/B 均为 ACTIVE operator（供成员实时校验）
+                OrganizationMember(
+                    id=1, organization_id=ORG_A, user_id=7,
+                    role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE,
+                ),
+                OrganizationMember(
+                    id=2, organization_id=ORG_B, user_id=7,
+                    role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE,
+                ),
                 Store(
                     id=STORE_A,
                     organization_id=ORG_A,
@@ -77,6 +87,7 @@ def client(monkeypatch: pytest.MonkeyPatch):
             ]
         )
         s.commit()
+    membership_cache.clear()
 
     def _override_get_db():
         db = Session(engine)
@@ -89,6 +100,7 @@ def client(monkeypatch: pytest.MonkeyPatch):
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
+    membership_cache.clear()
     engine.dispose()
     get_settings.cache_clear()
 
