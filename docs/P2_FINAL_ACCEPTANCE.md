@@ -188,4 +188,14 @@
 - **发布判定（更新）**：QA 全绿；P2 收尾在“代码/设计/CI 骨架”层达成。仍为 **NOT VERIFIED / 未实现**：CMP-1（90 天政策全文 doc32 + 法务）、CMP-2（跨境传输/本地化/同意）、VER-1（真实 MySQL8/at-rest/Celery Beat）、P2-FIX-03 Actions 实跑（无 GitHub 远端）、SEC-P2（仅设计）。**不得对外称已上线；进入第三阶段前须 CTO 决策 D1–D8 并取得凭证。**
 - Git：本轮 P2-FIX-03/04/05/06 + FINAL + 本报告更新逐任务提交（见 `P2_TASKS.md` 的 Commit 列）。
 
+---
+
+## 附录 B · Phase 2.5 引用（2026-12-06）
+
+> Phase 2.5（Shopee ISV 资格确认 / GitHub Actions 真实运行准备 / SEC-P2 安全实现准备 / Shopee Adapter 契约设计）的验收见 [`P2_5_ACCEPTANCE.md`](P2_5_ACCEPTANCE.md)；任务状态见 [`P2_TASKS.md`](P2_TASKS.md)「二之二、Phase 2.5 任务状态表」。
+
+- 基线：HEAD=`342a5a8`（13 commits）；`pytest qa`=**94 passed**、`pytest backend`=**53 passed/3 skipped**。
+- 判定：P2.5-001 **达成**；P2.5-002 **部分（Actions 实跑 NOT VERIFIED，无 GitHub 远端）**；P2.5-003 **部分（ISV 商业化资格 NOT VERIFIED）**；P2.5-004 / P2.5-004-QA / P2.5-005 **仅设计、NOT IMPLEMENTED**（待 CTO 审核后实现）。
+- 约束：**不得自行宣布进入 Phase 3**；真实环境/凭证项待 CTO 决策与提供。
+
 _（本报告为 P2 收尾归档：研究/设计/CI 骨架/修复交付齐备；QA 已全绿；合规与真实链路项如实标 NOT VERIFIED，未验证不计通过，最终由 CTO 决策是否推进第三阶段。）_

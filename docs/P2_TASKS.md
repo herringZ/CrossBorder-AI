@@ -27,6 +27,24 @@
 | P2-005 | Token 生命周期管理 | Backend | P2-004 | 未开始（后续/待凭证） | Celery Beat 刷新、锁、状态、迁移 | 真实 Redis/Worker 待 CI | — |
 | P2-006 | MCP 只读业务工具 | DSH | P2-004、P2-002 | 未开始（后续/待凭证） | `mcp/**`、工具清单 | 真实数据待联调 | — |
 
+## 二之二、Phase 2.5 任务状态表
+
+> 依据 [`P2_5_PLAN.md`](P2_5_PLAN.md)；详见 [`P2_5_ACCEPTANCE.md`](P2_5_ACCEPTANCE.md)。基线 HEAD=`342a5a8`（13 commits）。判定：达成/部分/NOT VERIFIED；本轮设计类「仅设计、未实现」如实标注。
+
+| 编号 | 任务 | Owner | 状态 | 交付物 | 真实结果 | Commit |
+|---|---|---|---|---|---|---|
+| **P2.5-001** | Git 交付状态核实 | Tech Lead | 已完成 | 核实报告 | HEAD=342a5a8、13 commits、qa 94/backend 53·3 | `342a5a8` |
+| **P2.5-002** | GitHub Actions 真实运行 | Backend | 部分达成（Actions NOT VERIFIED） | workflow、`P2_CI_ACTIVATION.md`、`scripts/ci/check_celery_beat.py` | steps=18；check_celery_beat OK；无远端→NOT VERIFIED | 未提交 |
+| **P2.5-003** | Shopee ISV 资格确认 | Platform | 部分达成（文档；ISV 资格 UNVERIFIED） | `SHOPEE_TW_DEVELOPER_ELIGIBILITY.md §7–§13` | 分级标签+ISV 咨询邮件；资格=UNVERIFIED | 未提交 |
+| **P2.5-004** | SEC-P2 安全实现准备（API 契约+数据流） | Backend | 仅设计（NOT IMPLEMENTED） | `P2_SECURITY_REVIEW.md`、`ADR/0003-pii-dsr-approval-design.md` | 契约/数据流/ADR；无实现 | 未提交 |
+| **P2.5-004-QA** | SEC-P2 测试矩阵 | QA | 仅设计（矩阵待实现） | `QA_STRATEGY_PHASE2.md §7` | SP2-M01~M10 十项 ⏳待实现 | 未提交 |
+| **P2.5-005** | Shopee Adapter 契约设计 | Platform | 仅设计 | `SHOPEE_TW_ADAPTER_CONTRACT.md`、`ADR/0004-capability-driven-shopee-adapter.md` | 19+2 能力矩阵；无实现/未联调 | 未提交 |
+| **P2.5-ACCEPT** | Phase 2.5 验收汇总 | Docs | 已完成 | `P2_5_ACCEPTANCE.md`、本文件更新 | 对照 CTO §五 8 项 | 未提交 |
+
+> 注：P2.5-002~005 交付当前为**未提交工作树变更**，待 Tech Lead 串行提交；P2.5-001 核实时点工作树 clean。
+
+---
+
 ## 三、本轮 DAG
 ```
 Wave1: P2-001(Platform) | P2-002(Backend)
@@ -52,3 +70,4 @@ Wave3: P2-ACCEPT(Docs)←P2-001/002/002-QA/003
 | 2026-12-06 | 90 天合规官方依据回填（P2-001 §D：646→政策§10.6/§10.2）到 SHOPEE_TW_DATA_PROTECTION（CMP-1 由“缺原文”升级为“已定位官方引用，全文 doc32 待法务”） | Lead |
 | 2026-12-06 | P2 收尾：新增 P2-FIX-03/04/05、P2-FINAL；P2-FIX-02 确认为 3952be7；发现 NEW-1（P2-FIX-05 清理门控致 qa 2 failed）；backend 53/3 | Docs |
 | 2026-12-06 | 修复 NEW-1（P2-FIX-06，QA 门控 fixture + 默认禁用 no-op 用例）；**qa 94 passed 全绿**；逐任务提交 P2-FIX-03/04/05/06+FINAL：9135d26/4f0e6ba/4cda1bf/36707d9/940f611 | Lead |
+| 2026-12-06 | 新增 Phase 2.5 任务状态表（P2.5-001~005/004-QA/ACCEPT）：P2.5-001 达成；P2.5-002 部分(Actions NV)；P2.5-003 部分(ISV NV)；P2.5-004/004-QA/005 仅设计未实现；P2.5-ACCEPT 完成。详见 P2_5_ACCEPTANCE.md | Docs |
