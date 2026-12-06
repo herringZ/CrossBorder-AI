@@ -116,16 +116,16 @@
 
 | 项 | 真实结果 |
 |---|---|
-| `git rev-parse HEAD` | `342a5a8`（short） |
-| `git rev-list --count HEAD` | **13** |
+| `git rev-parse HEAD`（收口后） | `bff5c45`（short）；P2.5-001 基线为 `342a5a8` |
+| `git rev-list --count HEAD`（收口后） | **20** |
 | `git remote -v` | **空**（无 GitHub 远端 → Actions 实跑 NOT VERIFIED） |
 | `pytest qa -q` | **94 passed**（19 warnings） |
 | `pytest backend` | **53 passed, 3 skipped** |
 | `python scripts/ci/validate_workflow.py` | **OK，steps=18**（services=mysql,redis；checks 含 beat） |
 | `check_celery_beat.py`（PYTHONPATH=backend） | **schedule OK: pii-cleanup-daily @ 03:00 (task app.tasks.pii_cleanup)** |
-| `git status --short`（**当前工作树**） | **非 clean**：`M .github/workflows/infra-integration.yml`、`M docs/ADR/README.md`、`M docs/P2_CI_ACTIVATION.md`、`M docs/P2_SECURITY_REVIEW.md`、`M docs/QA_STRATEGY_PHASE2.md`、`M docs/SHOPEE_TW_DEVELOPER_ELIGIBILITY.md`、`M scripts/ci/validate_workflow.py`；`?? docs/ADR/0003-pii-dsr-approval-design.md`、`?? docs/ADR/0004-capability-driven-shopee-adapter.md`、`?? docs/P2_5_PLAN.md`、`?? docs/SHOPEE_TW_ADAPTER_CONTRACT.md`、`?? scripts/ci/check_celery_beat.py`（另含本报告新增 `P2_5_ACCEPTANCE.md` 与 `P2_TASKS.md` 更新） |
+| `git status --short`（**收口后**） | **clean**（P2.5-002~005 交付已由 Tech Lead 串行提交；提交清单见附录 A） |
 
-> **诚实声明**：P2.5-001 于 HEAD `342a5a8` 核实时工作树 clean；本轮 P2.5-002~005 交付写入后**当前工作树非 clean**，须由 Tech Lead 串行提交后收口。报告不将未提交状态写作已提交。
+> **收口说明**：P2.5-001 于 HEAD `342a5a8` 核实时工作树 clean；P2.5-002~005 交付写入后曾为非 clean，**已由 Tech Lead 串行提交收口**（最终 HEAD=`bff5c45`，工作树 **clean**，提交清单见附录 A）。报告不把未提交状态写作已提交。
 
 ---
 
@@ -175,5 +175,24 @@
 | **P2_5_ACCEPTANCE.md（本文件）** | Phase 2.5 验收汇总 |
 
 ---
+
+---
+
+## 附录 A · 收口更新（Tech Lead 串行提交后 · 权威）
+> 覆盖正文中“未提交/非 clean”等阶段性表述，**以本附录为准**。
+
+| 任务 | Git Commit (short) |
+|---|---|
+| P2.5-PLAN / P2.5-001 | `8a0e5b1` |
+| P2.5-002 | `afbafb1` |
+| P2.5-003 | `1144493` |
+| P2.5-004 | `a45267b` |
+| P2.5-005 | `4023ad5` |
+| P2.5-004-QA | `bba7c5d` |
+| P2.5-ACCEPT | `bff5c45` |
+
+- **最终 HEAD = `bff5c45`**；`git status --short` = **clean**；`git rev-list --count HEAD` = **20**。
+- **HEAD 上复跑**：`pytest qa` = **94 passed**；`pytest backend` = **53 passed / 3 skipped**（测试与最终代码版本一致，无报告/Git 冲突）。
+- 仍 **NOT VERIFIED / 未实现**：Actions 实跑、真实 MySQL8/Redis/Celery/Beat、ISV 资格、Shopee Sandbox、真实 PII 处理、SEC-P2 实现、Adapter 实现。**不得自行进入 Phase 3。**
 
 _（本文件为 Phase 2.5 验收归档；设计/研究/CI 准备层面交付，实现与真实验证项均标 NOT VERIFIED/待 CTO 决策，绝不视为通过；不得自行进入 Phase 3。）_
