@@ -168,9 +168,58 @@
 
 ---
 
-## 7. 交付物
+## 7. SEC-P2 测试矩阵（PII 导出/删除 API，**待实现**）
 
-- 本文档：`docs/QA_STRATEGY_PHASE2.md`（PII 安全测试矩阵 + 双店铺矩阵 + 90 天规则合规复核 + 可运行/待运行清单 + 分级 Blocker）。
-- QA 可运行矩阵：`qa/test_phase2_pii_security.py`（12 项，已真实通过）。
-- 复用：`backend/tests/test_pii_compliance.py`（9 项，回归通过）；`qa/test_docker_deploy.py` 更新为校验 compose 密钥 fail-fast（DEP-1 已修复）。
+> 依据：CTO **P2.5-004** 设计（[`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md) §1–§7、[ADR-0003](ADR/0003-pii-dsr-approval-design.md)）。
+> **状态声明：本轮只出测试矩阵/待运行清单，API 尚未实现；下表全部为「待实现（Pending）」——未运行、不得声称通过。**
+> 复用既有单测基建：`ApprovalService`/`ApprovalGuard`/`AuditService`/`TenantScopedRepository`/`PiiService`/`exception_handlers`（不重复造轮子）。
+> 图例：优先级 P0（安全门禁，必须）/ P1（重要）/ P2（增强）；状态 `⏳待实现`（本轮统一）。
+
+### 7.1 端点与用例基线（矩阵前置）
+- 端点（见 P2_SECURITY_REVIEW §1）：`POST /api/v1/pii/export`、`POST /api/v1/pii/delete`、`POST /api/v1/pii/requests/{approval_id}/execute`、`GET /api/v1/pii/requests[?limit&cursor]`、`GET /api/v1/pii/requests/{approval_id}`、`POST /api/v1/pii/confirm-token`。
+- 鉴权：`require_role("owner","admin")` + `get_tenant_context`（org 仅来自 JWT）；错误码：400/401/403/404/409/422/429/500-503(`audit_failed`)。
+- 测试夹具（待实现时搭建）：内存 SQLite + `dependency_overrides(get_db)`；`encode_hs256` 签发不同 role/org 的 JWT；Fake Redis（`SET NX`）；`AuditService.record` 可被 monkeypatch 抛错以测 fail-closed；可控时钟测 token 过期。
+
+### 7.2 SEC-P2 测试矩阵（10 项）
+
+| ID | 测试项 | 优先级 | 前置条件 | 预期结果 | 状态 |
+|---|---|---|---|---|---|
+| **SP2-M01** | owner/admin 允许 | P0 | owner/admin JWT（同租户）；有效 `Idempotency-Key`+`confirm_token`+`reason`+`step_up`（删除另加后缀） | `POST /pii/export`/`/pii/delete` → **202**，返回 `request_id`+`approval_id`+`status=pending`；审批通过后 execute → 200 摘要（无明文） | ⏳待实现 |
+| **SP2-M02** | operator/viewer 拒绝 | P0 | operator/viewer JWT（同租户） | 发起/审批/执行均 **403**（`forbidden`）；仅「读状态」允许（脱敏） | ⏳待实现 |
+| **SP2-M03** | 跨租户隔离（403/404 可区分） | P0 | orgA 的 JWT 访问 orgB 资源 | 按 `approval_id`（id）→ **403**；按 `external_order_id`（订单）→ **404**（不泄露存在性）；无跨租户数据/元数据泄漏 | ⏳待实现 |
+| **SP2-M04** | maker-checker 审批（申请人≠审批人） | P0 | 申请人创建审批单；另一 owner/admin 审批 | 申请人自审批 → **403**；非申请人 owner/admin approve → 状态 approved；**缺审批**直接 execute → **403**（`ApprovalGuard`）/`approval_required`；动作/对象不匹配拒绝 | ⏳待实现 |
+| **SP2-M05** | 二次确认 token 校验 | P0 | 签发一次性 `confirm_token`（绑定 user+org+action+order，TTL≈5min） | 缺失/过期/篡改/绑定不匹配 → **400/403** 且写 `pii.access_denied`；一次性重复使用拒绝；删除需 `confirm_order_suffix` 匹配后 4 位否则 400 | ⏳待实现 |
+| **SP2-M06** | 幂等（同幂等键不重复执行） | P1 | 同一 `Idempotency-Key` 并发/重复提交（Fake Redis SET NX） | 仅首次创建 approval（202）；重复请求返回**同一** `approval_id`（不重复创建/执行）；TTL 24h；不同 key → 新 approval | ⏳待实现 |
+| **SP2-M07** | 限流（超阈 429） | P1 | 同一 `org_id+user_id` 单位时间超阈值（建议 10/h，Redis 计数） | 超过阈值 → **429**（`rate_limited`）；未超阈正常；限流不误伤其他用户/租户 | ⏳待实现 |
+| **SP2-M08** | 审计事件齐全且不含明文 | P0 | 完成一次 export 与一次 delete 全流程 | 存在 `pii.export_requested`/`delete_requested`/`export_executed`/`delete_executed`（+拒绝时 `pii.access_denied`）；detail 经 `sanitize_detail`，**不含姓名/电话/地址/授权码明文** | ⏳待实现 |
+| **SP2-M09** | 审计写入失败 → fail-closed | P0 | monkeypatch `AuditService.record` 抛错 | 端点**拒绝执行** PII 操作并返回 **500/503 `audit_failed`**；**不出现“先执行后补审计”**；PII 数据未被导出/删除（DB 状态不变） | ⏳待实现 |
+| **SP2-M10** | 明文 PII 不入普通日志、默认脱敏 | P0 | 注入合成 PII；开启日志捕获；默认读取路径 | 普通日志/Prompt/MCP 响应/HTTP 响应均**不含明文 PII**（`scan_for_secrets`/自定义 PII 扫描为空）；默认 `masked=True`；明文仅受控一次性下载（短 TTL、需登录态），且审计记录 `masked=False`+purpose | ⏳待实现 |
+
+> 说明：SP2-M01/M04/M08 可在 API 未实现前，先以 **Service 层**（`ApprovalService` + `ApprovalGuard` + `PiiService`）建“编排单测”预跑；但**端点级**验收（状态码/错误码/幂等/限流）必须待 API 实现后进行，当前不勾选通过。
+
+### 7.3 与 CTO §五 8 项覆盖映射
+
+| CTO §五 项 | 对应矩阵 | 覆盖说明 |
+|---|---|---|
+| 1 端点契约（请求/响应/错误码/幂等键/分页） | SP2-M01/M06 + 7.1 | 端点存在性、202 结构、错误码、Idempotency-Key、分页 |
+| 2 授权（owner/admin vs operator/viewer 403；跨租户 403/404） | SP2-M01/M02/M03 | 角色授权矩阵 + 租户隔离 |
+| 3 二次确认（confirm token + reason + step-up） | SP2-M05 | token 一次性/过期/绑定；删除后缀确认 |
+| 4 maker-checker 审批（申请人≠审批人） | SP2-M04 | 自审批 403、缺审批拒绝、动作/对象匹配 |
+| 5 幂等 + 限流 | SP2-M06/M07 | Redis SET NX 幂等；org+user 限流 429 |
+| 6 审计事件 + 审计失败 fail-closed | SP2-M08/M09 | 事件齐全无明文；record 抛错 → 拒绝执行 500/503 |
+| 7 明文 PII 不入普通日志（受控路径+审计） | SP2-M10 | 日志/响应/Prompt/MCP 扫描 + 默认脱敏 |
+| 8 数据流图 + 任务拆分 + ADR | §7.2 基线 + 引用 | 数据流/任务拆分/ADR 见 P2_SECURITY_REVIEW §4/§7、ADR-0003（本矩阵据此设计） |
+
+### 7.4 待运行清单（全部 Pending，不得计入通过）
+- SP2-M01 ~ SP2-M10（API 实现后逐项补齐真实 pytest 用例并运行；建议新建 `qa/test_sec_p2_pii_api.py`，待 API 落地）。
+- 真实压测限流（并发/窗口边界）、幂等并发竞态、step-up/一次性下载真实存储方案 → 待实现/待确认（见 P2_SECURITY_REVIEW §8）。
+
+---
+
+## 8. 交付物
+
+- 本文档：`docs/QA_STRATEGY_PHASE2.md`（PII 安全测试矩阵 + 双店铺矩阵 + 90 天规则合规复核 + 可运行/待运行清单 + **SEC-P2 测试矩阵** + 分级 Blocker）。
+- QA 可运行矩阵：`qa/test_phase2_pii_security.py`（13 项，已真实通过）。
+- 复用：`backend/tests/test_pii_compliance.py`（回归通过）；`qa/test_docker_deploy.py` 更新为校验 compose 密钥 fail-fast（DEP-1 已修复）。
+- SEC-P2 测试矩阵：本文 §7（10 项，**全部待实现**，待 API 落地后补真实用例）。
 - 运行记录：见 §4.1（真实命令与结果）。
