@@ -146,6 +146,14 @@ jobs:
           python ../scripts/ci/wait_worker.py
           python ../scripts/ci/run_celery_task.py
 
+      - name: Celery Beat scheduler verification
+        working-directory: backend
+        run: |
+          nohup celery -A app.celery_app.celery_app beat --loglevel=info > /tmp/beat.log 2>&1 &
+          echo $! > /tmp/beat.pid
+          sleep 8
+          python ../scripts/ci/check_celery_beat.py --log /tmp/beat.log
+
       - name: Assert /health all checks ok (db+redis+worker)
         run: |
           for i in $(seq 1 60); do
@@ -182,9 +190,11 @@ jobs:
         run: |
           echo '==== backend.log ===='; tail -n 150 /tmp/backend.log || true
           echo '==== worker.log ===='; tail -n 150 /tmp/worker.log || true
+          echo '==== beat.log ===='; tail -n 150 /tmp/beat.log || true
 
       - name: Stop background processes
         if: always()
         run: |
           if [ -f /tmp/backend.pid ]; then kill "$(cat /tmp/backend.pid)" 2>/dev/null || true; fi
           if [ -f /tmp/worker.pid ]; then kill "$(cat /tmp/worker.pid)" 2>/dev/null || true; fi
+          if [ -f /tmp/beat.pid ]; then kill "$(cat /tmp/beat.pid)" 2>/dev/null || true; fi

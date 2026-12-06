@@ -43,6 +43,7 @@ def main() -> None:
         "backend /health/live": "health/live",
         "redis-cli ping": "redis-cli",
         "celery real async task": "run_celery_task",
+        "celery beat scheduler": "check_celery_beat",
         "token encryption at rest": "check_encryption",
         "redis setnx dedup": "check_redis_dedup",
         "multi-tenant pytest": "test_tenant_isolation",
@@ -64,7 +65,7 @@ def main() -> None:
     print(f"  triggers={triggers}")
     print(f"  services={list(services.keys())}")
     print(f"  steps={len(steps)}")
-    print("  checks=alembic(real mysql)/health/redis-cli/celery/encryption/dedup/tenant/fail-closed")
+    print("  checks=alembic(real mysql)/health/redis-cli/celery/beat/encryption/dedup/tenant/fail-closed")
 
 
 if __name__ == "__main__":

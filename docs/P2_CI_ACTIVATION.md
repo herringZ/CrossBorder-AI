@@ -20,13 +20,16 @@
   - Python 3.12（setup-python@v5）；
   - **真实 MySQL8** 上 `alembic upgrade head`（`verify_mysql_tables.py` 断言 dialect=mysql，禁止 SQLite 替代）；
   - Celery Worker 真实异步任务（`run_celery_task.py`：`ping_task.delay().get()`）；
+  - **Celery Beat 调度器**（`check_celery_beat.py`：断言 `pii-cleanup-daily` 配置 + beat 进程启动）；
   - Token 加密落库/解密（`check_encryption.py`）；
-  - Redis SET NX OAuth code 去重（`check_redis_dedup.py`）；
+  - Redis SET NX OAuth code 幂等去重（`check_redis_dedup.py`）；
   - 多租户隔离 pytest（`tests/test_tenant_isolation.py`）；
   - 缺密钥 fail-closed（`assert_failclosed.sh`，`env -u` 三密钥 + `APP_ENV=production` 断言非零/报错）。
 - 本次完善：
   1. 增加 `jobs.infra.timeout-minutes: 30`（防止异常挂起）。
   2. 增加前置步骤 **Preflight - required secrets present**：三把必需密钥 env 任一为空即 `::error::` 并 `exit 1`（在编排层提前 fail-closed，避免跑到一半才失败）。
+  3. **补齐 Celery Beat 验证**：新增工作流步骤 + `scripts/ci/check_celery_beat.py`（后台启动 beat，断言 `pii-cleanup-daily` @03:00 配置与 beat 启动日志）。
+  4. 明确 **Redis SET NX 幂等**断言已存在（`check_redis_dedup.py`：两连接 SET NX，首个成功/第二个失败），无需新增。
 
 ## 3. 负责人需提供的条件（Activation Prerequisites）
 1. **GitHub 仓库/远端**：一个可用的 GitHub 仓库，并配置 `origin` 远端。
@@ -72,6 +75,7 @@ gh run view <RUN_ID> --log > docs/runlogs/P2-CI-<RUN_ID>.log   # 回填真实日
 | 4 | Backend `/health/live` | HTTP 200 |
 | 5 | `redis-cli ping` | PONG |
 | 6 | Celery worker 真实异步任务 | `ping_task.delay().get()` 返回 `pong=True` |
+| 6b | **Celery Beat 调度器** | beat 进程启动且 `pii-cleanup-daily`（app.tasks.pii_cleanup @03:00）配置存在（check_celery_beat.py） |
 | 7 | `/health` 三项 (db/redis/worker) | HTTP 200 且均 ok |
 | 8 | Token 加密落库 | 直查库为密文、ORM 读回明文（check_encryption.py） |
 | 9 | Redis 多实例 OAuth code 去重 | 首个 SET NX 成功、第二个失败（check_redis_dedup.py） |
@@ -84,8 +88,8 @@ $ python scripts/ci/validate_workflow.py
 [validate_workflow] OK
   triggers={'workflow_dispatch': None, 'push': {...}, 'pull_request': {...}}
   services=['mysql', 'redis']
-  steps=17
-  checks=alembic(real mysql)/health/redis-cli/celery/encryption/dedup/tenant/fail-closed
+  steps=18
+  checks=alembic(real mysql)/health/redis-cli/celery/beat/encryption/dedup/tenant/fail-closed
 
 $ python -m py_compile scripts/ci/*.py
 exit 0
