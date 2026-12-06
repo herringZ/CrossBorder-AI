@@ -13,5 +13,7 @@
 |---|---|---|---|
 | [ADR-0001](0001-record-architecture-decisions.md) | 记录架构决策（采用 ADR 制度） | 已接受 | 2026-12-03 |
 | [ADR-0002](0002-adopt-modular-monolith.md) | 采用模块化单体架构 | 已接受 | 2026-12-03 |
+| [ADR-0003](0003-pii-dsr-approval-design.md) | PII 导出/删除采用二次确认+maker-checker 审批+幂等 | 提议（待审核） | 2026-12-06 |
+| [ADR-0004](0004-capability-driven-shopee-adapter.md) | 采用能力驱动的 Shopee Adapter（避免业务层 if/else） | 已提出（待 Tech Lead/CTO 审阅） | 2026-12-06 |
 
 > 新增 ADR：复制 [`0001-record-architecture-decisions.md`](0001-record-architecture-decisions.md) 中的「ADR 模板」，按 `NNNN-短横线标题.md` 命名并追加到本索引。
