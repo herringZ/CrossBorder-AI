@@ -1,0 +1,77 @@
+name: Security Check
+
+# P2.8-05：安全静态扫描 + 依赖审计 + 密钥泄露扫描 + fail-closed 启动断言 + 安全类测试。
+# 说明：需在 GitHub Actions（真 runner）运行才真正生效；本机无远端 runner
+#       → 远端 CI = NOT VERIFIED（不伪造）。本地以相同命令等价验证核心项
+#       （pytest 安全用例 / fail-closed / 密钥扫描见 docs/P2.8_INFRA.md）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop]
+    paths:
+      - "backend/**"
+      - "scripts/ci/**"
+      - ".github/workflows/security-check.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "scripts/ci/**"
+      - ".github/workflows/security-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-check:
+    name: security-check (bandit + pip-audit + secret scan + fail-closed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install backend deps + security tools
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c constraints.txt -r requirements-dev.txt
+          python -m pip install bandit pip-audit
+          python -m pip check
+
+      - name: Bandit SAST (fail on medium+)
+        working-directory: backend
+        run: bandit -r app -ll -x .venv,tests
+
+      - name: Dependency audit (pip-audit, advisory)
+        # 依赖漏洞随上游披露动态变化，作为告警（不阻断），但真实执行并上传报告。
+        continue-on-error: true
+        working-directory: backend
+        run: pip-audit -r requirements.txt --format columns || true
+
+      - name: Detect committed secrets (pattern scan)
+        run: bash scripts/ci/scan_secrets.sh
+
+      - name: Assert fail-closed startup when prod secrets missing
+        working-directory: backend
+        run: bash ../scripts/ci/assert_failclosed.sh
+
+      - name: Security-focused pytest (hardening + tenant isolation)
+        working-directory: backend
+        run: python -m pytest tests/test_security_hardening.py tests/test_tenant_isolation.py -q
+
+      - name: Token leakage pytest (qa)
+        run: python -m pytest qa/test_token_leakage.py -q

@@ -1,0 +1,114 @@
+name: Migration Check
+
+# P2.8-05：在真实 MySQL 8 上校验 Alembic 全量迁移链（0001 -> head）与可逆性。
+# 说明：需在 GitHub Actions（真 runner + services 容器）运行才真正生效；
+#       本机无 Docker/远端 runner，本工作流=NOT VERIFIED（不伪造）；
+#       本地以原生 MySQL 8.0.37 等价验证（scripts/infra/verify_mysql8.ps1）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop]
+    paths:
+      - "backend/alembic/**"
+      - "backend/alembic.ini"
+      - "scripts/ci/verify_mysql_tables.py"
+      - ".github/workflows/migration-check.yml"
+  pull_request:
+    paths:
+      - "backend/alembic/**"
+      - "backend/alembic.ini"
+      - "scripts/ci/verify_mysql_tables.py"
+      - ".github/workflows/migration-check.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migration-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 仅测试用一次性口令（GitHub service 容器），非真实生产口令
+  DATABASE_URL: mysql+pymysql://crossborder:crossborder@127.0.0.1:3306/crossborder?charset=utf8mb4
+  APP_ENV: development
+  # 迁移/导入 app 模型需要配置项存在（非真实密钥；仅供 CI 结构校验）
+  CREDENTIAL_ENCRYPTION_KEY: ci-not-a-real-key
+  LICENSE_CODE_PEPPER: ci-not-a-real-pepper
+  AUTH_JWT_SECRET: ci-not-a-real-jwt
+  PAIRING_CODE_PEPPER: ci-not-a-real-pairing
+  DEVICE_CREDENTIAL_PEPPER: ci-not-a-real-device
+  SECURITY_CONFIG_STRICT: "false"
+
+jobs:
+  migration-check:
+    name: migration-check (MySQL 8 + Alembic 0001->head)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: crossborder
+          MYSQL_USER: crossborder
+          MYSQL_PASSWORD: crossborder
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install backend deps (locked)
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c constraints.txt -r requirements-dev.txt
+          python -m pip check
+
+      - name: Wait for MySQL reachable
+        run: python scripts/ci/wait_mysql.py
+
+      - name: Alembic upgrade head (real MySQL 8)
+        working-directory: backend
+        run: |
+          python -m alembic -c alembic.ini upgrade head
+          python -m alembic -c alembic.ini current
+
+      - name: Assert single migration head
+        working-directory: backend
+        run: |
+          echo "=== alembic heads ==="
+          python -m alembic -c alembic.ini heads
+          n=$(python -m alembic -c alembic.ini heads | grep -c '(head)')
+          echo "head_count=$n"
+          test "$n" = "1" || (echo "::error::expected exactly one alembic head, got $n"; exit 1)
+
+      - name: Verify schema landed on real MySQL
+        run: python scripts/ci/verify_mysql_tables.py
+
+      - name: Migration reversibility (downgrade -1 -> upgrade head)
+        working-directory: backend
+        run: |
+          python -m alembic -c alembic.ini downgrade -1
+          python -m alembic -c alembic.ini upgrade head
+          python -m alembic -c alembic.ini current
+
+      - name: Re-verify schema after reversibility roundtrip
+        run: python scripts/ci/verify_mysql_tables.py

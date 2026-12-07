@@ -32,6 +32,8 @@ REQUIRED_TABLES = {
     "sync_jobs", "sync_cursors", "sync_configs",
     "agent_tasks", "audit_logs", "approval_requests",
     "order_buyer_pii", "pii_dsr_requests", "alembic_version",
+    # P2.7-001 / P2.8 身份：用户级设备与配对码（0009 起，P2.8 必须真实存在）
+    "devices", "device_pairing_codes",
 }
 
 # Tables that MUST be strictly tenant-scoped (inherit TenantMixin: organization_id NOT NULL).
@@ -158,28 +160,54 @@ def main() -> None:
         fail(f"audit_logs missing expected columns; have {sorted(acols)}")
     print("[mysql_schema_audit] audit_logs columns OK")
 
-    # ---- P2.7-001 device pairing (0009) diagnostic (never faked) ----
-    device_tables = sorted(
-        t for t in tables
-        if any(k in t.lower() for k in ("device", "pairing", "pair"))
-    )
-    if device_tables:
-        for t in device_tables:
-            tc = {c["name"]: c for c in insp.get_columns(t)}
-            print(f"[mysql_schema_audit] device-pairing table {t}: columns={sorted(tc)}")
-            if "organization_id" in tc:
-                if tc["organization_id"]["nullable"] is not False:
-                    fail(f"{t}.organization_id must be NOT NULL")
-                print(f"[mysql_schema_audit] {t} organization_id NOT NULL OK (tenant scoped)")
-            fks = insp.get_foreign_keys(t)
-            print(f"[mysql_schema_audit] {t} FKs: "
-                  f"{[(fk['referred_table'], tuple(fk['constrained_columns'])) for fk in fks]}")
-            print(f"[mysql_schema_audit] {t} indexes: {sorted(i['name'] for i in insp.get_indexes(t))}")
-        print(f"[mysql_schema_audit] P2.7-001 device-pairing tables PRESENT and audited: {device_tables}")
-    else:
-        print("[mysql_schema_audit] NOTE: P2.7-001 device-pairing tables (0009) NOT PRESENT "
-              "at this head -> 0009-specific schema = NOT VERIFIED (pending backend task t2). "
-              "Re-run verify_mysql8.ps1 after 0009 merges; this audit auto-covers them.")
+    # ---- P2.7-001 / P2.8 device identity (0009): devices + device_pairing_codes ----
+    # 设计：设备/配对码是**用户级跨租户**实体（devices.user_id 归属），organization_id 仅表示
+    # 「当前活动组织」，**可空**（不应套 TenantMixin 的 NOT NULL 组织约束）。因此这里校验
+    # user_id NOT NULL + FK→users、唯一列（device_ref/credential_hash/code_hash）、状态列等，
+    # 而**不**要求 organization_id NOT NULL（那是错的假设）。
+    def _req_col(t, name, notnull=True):
+        tc = {c["name"]: c for c in insp.get_columns(t)}
+        if name not in tc:
+            fail(f"{t} missing column {name}")
+        if notnull and tc[name]["nullable"] is not False:
+            fail(f"{t}.{name} must be NOT NULL")
+        return tc
+
+    def _fk_to(t, ref, col):
+        return any(
+            fk.get("referred_table") == ref and col in (fk.get("constrained_columns") or [])
+            for fk in insp.get_foreign_keys(t)
+        )
+
+    # devices
+    _req_col("devices", "user_id")
+    _req_col("devices", "device_ref")
+    _req_col("devices", "credential_hash")
+    _req_col("devices", "expires_at")
+    _req_col("devices", "status")
+    if not _fk_to("devices", "users", "user_id"):
+        fail("devices.user_id must FK -> users.id")
+    dev_uniq = {tuple(i.get("column_names") or []) for i in insp.get_indexes("devices") if i.get("unique")}
+    dev_uniq |= {tuple(u.get("column_names") or []) for u in insp.get_unique_constraints("devices")}
+    for col in ("device_ref", "credential_hash"):
+        if (col,) not in dev_uniq:
+            fail(f"devices.{col} must be UNIQUE")
+    print("[mysql_schema_audit] devices: user_id NOT NULL + FK->users, UNIQUE(device_ref, credential_hash), status OK")
+
+    # device_pairing_codes
+    _req_col("device_pairing_codes", "user_id")
+    _req_col("device_pairing_codes", "code_hash")
+    _req_col("device_pairing_codes", "expires_at")
+    _req_col("device_pairing_codes", "status")
+    if not _fk_to("device_pairing_codes", "users", "user_id"):
+        fail("device_pairing_codes.user_id must FK -> users.id")
+    pc_uniq = {tuple(i.get("column_names") or []) for i in insp.get_indexes("device_pairing_codes") if i.get("unique")}
+    pc_uniq |= {tuple(u.get("column_names") or []) for u in insp.get_unique_constraints("device_pairing_codes")}
+    if ("code_hash",) not in pc_uniq:
+        fail("device_pairing_codes.code_hash must be UNIQUE")
+    print("[mysql_schema_audit] device_pairing_codes: user_id NOT NULL + FK->users, UNIQUE(code_hash), status OK")
+    print("[mysql_schema_audit] NOTE: devices/device_pairing_codes.organization_id nullable by design "
+          "(user-level cross-tenant; active-org optional) - NOT a tenant violation")
 
     print("[mysql_schema_audit] RESULT: PASS")
 

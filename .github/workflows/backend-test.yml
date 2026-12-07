@@ -1,0 +1,64 @@
+name: Backend Test
+
+# P2.8-05：后端单元/集成测试（真实 runner 上运行 python -m pytest）。
+# 说明：本工作流需在 GitHub Actions（真 runner）运行才真正生效；本机无远端 runner，
+#       本地仅做 YAML/结构静态校验并等价本地运行同一命令（见 docs/P2.8_INFRA.md）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-test.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-test:
+    name: backend-test (pytest, Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install backend deps (locked)
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c constraints.txt -r requirements-dev.txt
+          python -m pip check
+          python -c "import sys, fastapi, sqlalchemy, pymysql, redis, celery; print('python', sys.version.split()[0])"
+
+      - name: Run backend pytest
+        working-directory: backend
+        env:
+          APP_ENV: development
+        run: python -m pytest --junitxml=backend-junit.xml -q
+
+      - name: Upload backend junit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-junit
+          path: backend/backend-junit.xml
+          if-no-files-found: warn

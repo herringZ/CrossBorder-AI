@@ -92,6 +92,17 @@ try {
     & $PythonExe $probe ping; if ($LASTEXITCODE -ne 0) { $fail = 1 }
     Write-Host "[redis] (2/4) cache / lock / multi-instance"
     & $PythonExe $probe basic; if ($LASTEXITCODE -ne 0) { $fail = 1 }
+
+    # P2.8-05: Redis 限流（app 真实 RedisRateLimitStore） + 故障暴露 + 策略实测
+    Write-Host "[redis] (2b/4) rate-limit store (app RedisRateLimitStore INCR+EXPIRE, real)"
+    $env:PYTHONPATH = (Join-Path $repo 'backend')
+    $rlProbe = Join-Path $PSScriptRoot 'probes\redis_ratelimit_probe.py'
+    & $PythonExe $rlProbe store; if ($LASTEXITCODE -ne 0) { $fail = 1 }
+    Write-Host "[redis] (2c/4) rate-limit outage (store must raise when Redis unreachable -> enables fail-closed)"
+    & $PythonExe $rlProbe outage; if ($LASTEXITCODE -ne 0) { $fail = 1 }
+    Write-Host "[redis] (2d/4) rate-limit policy (measure app fail-open vs fail-closed; informational)"
+    & $PythonExe $rlProbe policy
+
     Write-Host "[redis] (3/4) disconnect: stop server, expect unreachable"
     Stop-Redis $proc; $proc = $null
     & $PythonExe $probe expect-down; if ($LASTEXITCODE -ne 0) { $fail = 1 }
@@ -103,5 +114,5 @@ try {
     Stop-Redis $proc
 }
 
-if ($fail -eq 0) { Write-Host "[redis] RESULT: PASS - real Redis connection/cache/lock/multi-instance/disconnect verified"; exit 0 }
+if ($fail -eq 0) { Write-Host "[redis] RESULT: PASS - real Redis connection/cache/lock/multi-instance/disconnect + rate-limit store verified"; exit 0 }
 else { Write-Host "[redis] RESULT: FAIL"; exit 1 }

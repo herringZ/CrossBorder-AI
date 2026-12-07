@@ -145,8 +145,12 @@ try {
     $env:DATABASE_URL = $env:MIGRATOR_DATABASE_URL
     & $PythonExe (Join-Path $repo 'scripts\ci\verify_mysql_tables.py'); if ($LASTEXITCODE -ne 0) { $fail = 1 }
 
-    Write-Host "[mysql] (6/6) privilege audit (app UPDATE/DELETE audit_logs denied; no DDL; migrator DDL ok)"
+    Write-Host "[mysql] (6/7) privilege audit (app UPDATE/DELETE audit_logs denied; no DDL; migrator DDL ok)"
     & $PythonExe (Join-Path $probes 'mysql_privilege_audit.py'); if ($LASTEXITCODE -ne 0) { $fail = 1 }
+
+    Write-Host "[mysql] (7/7) concurrency probe (concurrent device pairing/revoke + DSR delete claim)"
+    $env:DATABASE_URL = $env:MIGRATOR_DATABASE_URL
+    & $PythonExe (Join-Path $probes 'mysql_concurrency_probe.py'); if ($LASTEXITCODE -ne 0) { $fail = 1 }
 } finally {
     Write-Host "[mysql] stopping mysqld"
     if ($srv -and -not $srv.HasExited) { Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue }
@@ -154,5 +158,5 @@ try {
     Wait-TcpPortClosed '127.0.0.1' $Port 30 | Out-Null
 }
 
-if ($fail -eq 0) { Write-Host "[mysql] RESULT: PASS - real MySQL 8 migration + schema + account separation + audit_logs tamper denial verified"; exit 0 }
+if ($fail -eq 0) { Write-Host "[mysql] RESULT: PASS - real MySQL 8 full migration 0001->head + schema + account separation + audit_logs tamper denial + concurrency (device pairing/revoke, DSR delete claim) verified"; exit 0 }
 else { Write-Host "[mysql] RESULT: FAIL"; exit 1 }

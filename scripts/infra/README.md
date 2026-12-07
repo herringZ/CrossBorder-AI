@@ -11,10 +11,13 @@
 | 脚本 | 验证内容 | 依赖 |
 |---|---|---|
 | `verify_python312.ps1` | 真实 Python 3.12 venv + 安装 backend 依赖 + 跑 `backend` 与 `qa` 两套 pytest | Python 3.12（可自动用 DSH 内置 3.12） |
-| `verify_mysql8.ps1` | 真实 MySQL 8.0.x：Alembic 全量迁移(0001→HEAD，自动识别；当前 0008，后续自动纳入 0009 设备配对)、schema(NOT NULL/索引/FK/全部租户表 organization_id/PII DSR/设备配对表)、`audit_grants.sql`、运行账号 vs 迁移账号分离、`audit_logs` UPDATE/DELETE 必败 | 需要下载 MySQL8 zip（脚本经 BITS 自动下载） |
-| `verify_redis.ps1` | 真实 Redis：连接/缓存读写/分布式锁/多实例 SETNX 去重/断连与恢复 | 需要下载 Redis Windows 版（GitHub 较慢） |
-| `verify_celery_beat.ps1` | 真实 Celery Worker + Beat：真实异步任务、beat 调度断言、重试、幂等、PII 清理默认关闭/开启后生效、**租户隔离（P2.7-001，真实 worker + 真实 MySQL + 应用真实 TenantScopedRepository）** | 需 Redis + MySQL 就绪（先跑上面两个） |
-| `run_all.ps1` | 依次执行以上全部并汇总 | 全部 |
+| `verify_mysql8.ps1` | 真实 MySQL 8.0.x：Alembic **全量迁移 0001→HEAD（自动识别，含 P2.8 新迁移 0010）**、schema(NOT NULL/索引/FK/全部租户表 organization_id/PII DSR/设备表)、`audit_grants.sql`、运行账号 vs 迁移账号分离、`audit_logs` UPDATE/DELETE 必败、**并发一致性（并发设备登记/配对消费/撤销/DSR 删除领取）** | 需要下载 MySQL8 zip（脚本经 BITS 自动下载） |
+| `verify_redis.ps1` | 真实 Redis：连接/缓存读写/分布式锁/多实例 SETNX 去重/断连与恢复 + **限流（app 真实 RedisRateLimitStore INCR+EXPIRE/多实例共享/窗口/阈值）+ 故障暴露 + 身份接口 fail-closed 策略实测** | 需要下载 Redis Windows 版（GitHub 较慢） |
+| `verify_celery_beat.ps1` | 真实 Celery Worker + Beat：真实异步任务、beat 调度断言、重试、幂等、PII 清理默认关闭/开启后生效、租户隔离（真实 worker + 真实 MySQL） | 需 Redis + MySQL 就绪（先跑上面两个） |
+| `verify_celery_resilience.ps1` | 真实 Celery 韧性：**多 worker 并发分摊、worker 重启后可用、broker 断连即报错 + 恢复后重连** | 需 Redis（本地缓存的 redis-server） |
+| `run_all.ps1` | 依次执行以上全部 + Compose/CI 静态校验并汇总 | 全部 |
+
+辅助探针（Python）：`probes/mysql_schema_audit.py`、`probes/mysql_concurrency_probe.py`（并发一致性）、`probes/redis_probe.py`、`probes/redis_ratelimit_probe.py`（限流/策略）、`probes/celery_resilience_app.py`+`client.py`（韧性）、`probes/validate_compose.py`（compose 静态校验）、`probes/celery_probe_*`、`probes/pii_cleanup_probe.py`、`probes/celery_tenant_probe_*`。CI 工作流静态校验：`scripts/ci/validate_ci_workflows.py`。
 
 辅助探针（Python）位于 `probes/`；公共函数在 `lib_infra.ps1`（含 BITS 下载、端口等待、Python3.12 解析）。
 
