@@ -1,14 +1,17 @@
-"""CrossBorder AI MCP — 只读业务工具（P2.6-006 → P2.7-001 用户级身份）。
+"""CrossBorder AI MCP — 只读业务工具（P2.6-006 → P2.7-001 用户级身份 → P2.8-06 同步查询/受控触发）。
 
-暴露 6 个**只读**工具，全部经 ``BizApiClient`` 调用后端**只读业务 REST API**
-（复用业务 Service 层，MCP 不直连 DB、不自带业务逻辑）：
+暴露**只读**业务工具 + **只读同步**查询/受控触发工具，全部经 ``BizApiClient`` 调用后端
+**只读业务 REST API**（复用业务 Service 层，MCP 不直连 DB、不自带业务逻辑）：
 
-    list_stores   列出当前认证用户的店铺
-    list_products 列出店铺商品（分页/状态/ID/关键词过滤）
-    get_product   商品详情
-    list_orders   列出订单（时间窗 ≤15 天；买家 PII 默认脱敏）
-    get_order     订单详情（买家 PII 默认脱敏）
-    get_inventory 库存详情（按 item_id，可选 model_id）
+    list_stores      列出当前认证用户的店铺
+    list_products    列出店铺商品（分页/状态/ID/关键词过滤）
+    get_product      商品详情
+    list_orders      列出订单（时间窗 ≤15 天；买家 PII 默认脱敏）
+    get_order        订单详情（买家 PII 默认脱敏）
+    get_inventory    库存详情（按 item_id，可选 model_id）
+    list_sync_tasks  列出当前用户组织的同步任务（只读；P2.8-06）
+    get_sync_task    同步任务详情（进度/结果/错误/时间；只读；P2.8-06）
+    trigger_sync     **受控只读同步触发**（仅 products/orders/inventory；平台侧只读；P2.8-06）
 
 P2.7-001 身份（关键变更，见 docs/P2.7_IDENTITY.md §7）：
 - **用户身份来自设备凭证**：每次 ``tools/call`` 的 HTTP 请求头 ``Authorization: Bearer <device_credential>``
@@ -29,11 +32,12 @@ P2.7-001 身份（关键变更，见 docs/P2.7_IDENTITY.md §7）：
       "error": { "code": "...", "message": "...", "http_status": <int|null> } }
 
 - **请求追踪**：``request_id`` 每次调用生成，作为 ``X-Request-Id`` 发往后端并回填信封。
-- **只读**：仅 GET，无任何写工具；不提供通用 execute/SQL/HTTP 绕过。
+- **只读**：数据工具仅 GET，无写工具；``trigger_sync`` 仅创建「从平台只读拉取→本地镜像」的同步任务
+  （平台侧全程只读），无通用 execute/SQL/任意 HTTP 绕过。
 """
 from __future__ import annotations
 
-from typing import Annotated, Any, Awaitable, Callable
+from typing import Annotated, Any, Awaitable, Callable, Literal
 
 from pydantic import Field
 
@@ -58,6 +62,11 @@ _FORBIDDEN_OUTPUT_KEYS = frozenset(
         "device_id",
         "deviceId",
         "devices_id",
+        # P2.8-06：同步任务投影额外内部字段（可能含 org/user 内部标识或 org 前缀）。
+        "requested_by_user_id",
+        "requestedByUserId",
+        "idempotency_key",
+        "idempotencyKey",
     }
 )
 
@@ -271,6 +280,64 @@ async def get_inventory(
     )
 
 
+# ---------------------------------------------------------------------------
+# 只读同步任务（P2.8-06）：查询（只读）+ 受控只读同步触发
+# ---------------------------------------------------------------------------
+async def list_sync_tasks(
+    ctx: Context,
+    store_id: Annotated[
+        int | None,
+        Field(description="Optional store id filter. Must belong to the authenticated user's org (server-enforced).", ge=1),
+    ] = None,
+    limit: Annotated[int, Field(description="Max tasks to return (1..200).", ge=1, le=200)] = 50,
+) -> dict:
+    """List sync tasks of the authenticated user's organization (read-only).
+
+    Identity comes from the per-request device credential; org is resolved server-side
+    (no org/user_id parameter accepted). Returns {items:[SyncTask]} (internal ids redacted).
+    """
+    return await _run(
+        "list_sync_tasks", ctx, lambda c: c.list_sync_tasks(store_id=store_id, limit=limit)
+    )
+
+
+async def get_sync_task(
+    ctx: Context,
+    job_id: Annotated[int, Field(description="Sync task (job) id.", ge=1)],
+) -> dict:
+    """Get one sync task detail (progress/result/error/timestamps) — read-only.
+
+    Cross-tenant / not-found -> not_found (404, fail-closed); internal ids redacted.
+    """
+    return await _run("get_sync_task", ctx, lambda c: c.get_sync_task(job_id))
+
+
+async def trigger_sync(
+    ctx: Context,
+    store_id: Annotated[int, Field(description="Store id. Must belong to the authenticated user's org (server-enforced).", ge=1)],
+    resource: Annotated[
+        Literal["products", "orders", "inventory"],
+        Field(description="Read-only sync resource: products | orders | inventory (no writes to the platform)."),
+    ],
+    job_type: Annotated[
+        Literal["incremental", "full"],
+        Field(description="Sync type: incremental (cursor) or full."),
+    ] = "incremental",
+) -> dict:
+    """Trigger one CONTROLLED read-only sync (pull from platform -> local mirror).
+
+    Only the three read-only catalog resources are allowed (products/orders/inventory); the
+    platform is never written to. The backend (re-)validates: store belongs to the user's org,
+    role is owner/admin/operator, and capability gating passes. No org/user_id parameter;
+    no arbitrary SQL/HTTP is exposed.
+    """
+    return await _run(
+        "trigger_sync",
+        ctx,
+        lambda c: c.trigger_sync(store_id, resource, job_type=job_type),
+    )
+
+
 #: (function, tool name, description) —— 注册到 MCP server。
 TOOL_SPECS: list[tuple[Callable[..., Awaitable[dict]], str, str]] = [
     (
@@ -310,11 +377,31 @@ TOOL_SPECS: list[tuple[Callable[..., Awaitable[dict]], str, str]] = [
         "Get inventory of one item (read-only), optionally by model_id. Server-enforced store "
         "ownership; no token/secret.",
     ),
+    (
+        list_sync_tasks,
+        "list_sync_tasks",
+        "List sync tasks of the authenticated user's organization (read-only). Org resolved server-side "
+        "from the user identity; optional store_id filter (server-enforced ownership). No org/user_id "
+        "parameter; internal ids redacted.",
+    ),
+    (
+        get_sync_task,
+        "get_sync_task",
+        "Get one sync task detail (progress/result/error/timestamps) — read-only. Cross-tenant/not-found "
+        "-> not_found (fail-closed); internal ids redacted.",
+    ),
+    (
+        trigger_sync,
+        "trigger_sync",
+        "CONTROLLED read-only sync trigger (products|orders|inventory only; platform never written). "
+        "Server re-validates store ownership, operator role and capability gating. No org/user_id "
+        "parameter; no arbitrary SQL/HTTP exposed.",
+    ),
 ]
 
 
 def register_biz_tools(mcp: Any) -> None:
-    """把 6 个只读业务工具注册到 MCPServer 实例（schema 由函数签名自动生成；ctx 自动注入、不入 schema）。"""
+    """把只读业务工具 + 只读同步查询/受控触发工具注册到 MCPServer 实例（schema 由函数签名自动生成；ctx 自动注入、不入 schema）。"""
     for fn, name, description in TOOL_SPECS:
         mcp.add_tool(fn, name=name, description=description)
 
@@ -326,6 +413,9 @@ __all__ = [
     "list_orders",
     "get_order",
     "get_inventory",
+    "list_sync_tasks",
+    "get_sync_task",
+    "trigger_sync",
     "register_biz_tools",
     "TOOL_SPECS",
 ]

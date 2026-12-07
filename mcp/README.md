@@ -1,7 +1,9 @@
 # CrossBorder AI · Remote MCP Server（P2.6-006 只读业务工具 + P2.7-001 用户级身份）
 
-Remote MCP Server，提供健康工具 `system_ping` 与 **6 个只读业务工具**
-（`list_stores` / `list_products` / `get_product` / `list_orders` / `get_order` / `get_inventory`）。
+Remote MCP Server，提供健康工具 `system_ping`、**6 个只读业务工具**
+（`list_stores` / `list_products` / `get_product` / `list_orders` / `get_order` / `get_inventory`）
+与 **3 个 P2.8-06 同步工具**（`list_sync_tasks` / `get_sync_task` 只读查询 + `trigger_sync` 受控只读同步触发，
+仅 products/orders/inventory，平台侧只读）。
 
 - 目标 DSH：`@deepseek-ai/dsh` 0.2.2-rc.5 + `@deepseek-ai/dsh-mcp-client`（`streamable-http`）
 - 运行时：官方 MCP Python SDK **`mcp==2.3.0`**（要求 Python ≥3.10；本机 venv 为 Python 3.13）
@@ -29,9 +31,10 @@ mcp/
 │  ├─ dsh_client_probe.cjs     # DSH 同款 SDK @modelcontextprotocol/client 真实连接
 │  ├─ verify_identity_resolver.py # 身份解析器单测（缓存/刷新/fail-closed，10 项）
 │  ├─ verify_biz_tools.py      # 6 只读业务工具契约测试（Fake 身份端点 + Fake 业务 API，23 项）
+│  ├─ verify_sync_tools.py     # P2.8-06 同步工具契约测试（list/get/trigger + redaction/枚举/fail-closed，19 项）
 │  ├─ verify_biz_live.py       # 真实集成：设备凭证 -> 真实后端 REST -> Service -> Mock Adapter（16 项）
 │  ├─ verify_identity_live.py  # 真实多租户隔离：多设备/多 org/撤销/失效（19 项）
-│  ├─ verify_identity_integration.py # TASK-06 端到端：成员实时校验/无权限拒绝/多组织/6 工具（23 项）
+│  ├─ verify_identity_integration.py # TASK-06 端到端：成员实时校验/无权限拒绝/多组织/6 工具/同步查询+受控触发（33 项）
 │  └─ support/serve_biz_backend.py  # 真实后端 harness（backend venv；种子 SQLite + MockShopeeClient + 设备）
 ├─ requirements.txt   # mcp==2.3.0, uvicorn（httpx2/pydantic 等由 mcp 依赖带入）
 ├─ run_server.ps1     # 前台启动
@@ -55,7 +58,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1
 
 预期：`SUMMARY 9/9 checks passed`（[A]，含 6 业务工具发现）、`SUMMARY 23/23 checks passed`（[C]）；
 在 DSH shell 内另有 `DSH-PROBE SUMMARY 4/4 checks passed`（[B]）。
-真实集成：`verify_biz_live.ps1` → 16/16；`verify_identity_live.ps1` → 19/19；`verify_integration.ps1` → 23/23；`verify_identity_resolver.py` → 10/10。
+真实集成：`verify_biz_live.ps1` → 16/16；`verify_identity_live.ps1` → 19/19；`verify_integration.ps1` → **33/33**；
+`verify_identity_resolver.py` → 10/10；`verify_sync_tools.py` → **19/19**。
 
 ## 环境变量
 
@@ -89,8 +93,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1
 | `list_orders(store_id, time_range_field?, time_from?, time_to?, page_size?, cursor?, order_status?)` | 订单列表（≤15 天，PII 脱敏） |
 | `get_order(store_id, order_id)` | 订单详情（PII 默认脱敏） |
 | `get_inventory(store_id, item_id, model_id?)` | 库存详情 |
+| `list_sync_tasks(store_id?, limit?)` | 当前用户组织的同步任务列表（只读，P2.8-06） |
+| `get_sync_task(job_id)` | 同步任务详情（只读，P2.8-06） |
+| `trigger_sync(store_id, resource, job_type?)` | 受控**只读**同步触发（仅 products/orders/inventory，P2.8-06） |
 
-全部业务工具**只读**、**无 org/user_id 参数**；统一结构化信封 `{ok,tool,request_id,source,data|error}`；详见 `docs/MCP_TOOLS.md` §12/§14。
+全部业务工具**只读**、**无 org/user_id 参数**；统一结构化信封 `{ok,tool,request_id,source,data|error}`；详见 `docs/MCP_TOOLS.md` §12/§14/§16 与 `docs/P2.8_DSH_INTEGRATION.md`。
 
 ## DSH 接入（P2.7 设备配对）
 

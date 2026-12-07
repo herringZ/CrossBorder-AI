@@ -2,7 +2,8 @@
 # Boots the REAL backend (backend venv, seeded SQLite + MockShopeeClient + identity endpoints +
 # SEC-1 membership + L1 capability gating) and the REAL MCP server (mcp venv), then drives the MCP
 # protocol with different device credentials to prove multi-tenant isolation, membership re-validation,
-# no-permission rejection, 6 read-only tools, no-secret/PII, and Mock/real distinction.
+# no-permission rejection, 6 read-only tools, no-secret/PII, Mock/real distinction, AND P2.8-06 sync
+# (list_sync_tasks/get_sync_task per-user org + controlled read-only trigger_sync).
 # Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File mcp\verify_integration.ps1
 # NOTE: real Shopee / MySQL8 / Redis = NOT VERIFIED (Mock client + SQLite only).
 $ErrorActionPreference = 'Stop'

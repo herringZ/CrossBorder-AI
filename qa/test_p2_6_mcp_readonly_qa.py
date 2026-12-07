@@ -30,6 +30,10 @@ BIZ_TOOL_NAMES = {
     "list_orders",
     "get_order",
     "get_inventory",
+    # P2.8-06：只读同步查询 + 受控只读同步触发（固定 POST，无平台写）
+    "list_sync_tasks",
+    "get_sync_task",
+    "trigger_sync",
 }
 ORG_PARAM_NAMES = {"org", "org_id", "organization_id"}
 
@@ -48,9 +52,12 @@ def _module(p: Path) -> ast.Module:
 # ---------------------------------------------------------------------------
 def test_biz_client_uses_only_get() -> None:
     src = _read(BIZ_CLIENT)
-    assert re.search(r"client\.get\(", src), "biz_client 必须通过 httpx GET 调用后端"
-    forbidden = re.search(r"client\.(post|put|delete|patch|request|stream)\(", src)
-    assert forbidden is None, f"biz_client 不得有写/任意 HTTP 方法调用: {forbidden}"
+    assert re.search(r"client\.get\(", src), "biz_client 必须通过 httpx GET 调用后端只读接口"
+    # P2.8-06：仅允许「受控只读同步触发」的固定 POST（/api/v1/sync/jobs）；其余写/任意方法一律禁止。
+    forbidden = re.search(r"client\.(put|delete|patch|request|stream)\(", src)
+    assert forbidden is None, f"biz_client 不得有任意/写 HTTP 方法调用: {forbidden}"
+    assert len(re.findall(r"client\.post\(", src)) == 1, "client.post 仅允许在 _post 中出现一次"
+    assert '_post("/api/v1/sync/jobs"' in src, "受控 POST 必须只调用固定 /api/v1/sync/jobs"
 
 
 def test_biz_client_methods_all_readonly() -> None:
@@ -59,7 +66,7 @@ def test_biz_client_methods_all_readonly() -> None:
                 and n.name == "BizApiClient"), None)
     assert cls is not None, "未找到 BizApiClient 类"
     method_names = [n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    allowed = {"__init__", "_get", "_error_from_response"} | BIZ_TOOL_NAMES
+    allowed = {"__init__", "_get", "_post", "_error_from_response"} | BIZ_TOOL_NAMES
     unexpected = [m for m in method_names if m not in allowed]
     assert not unexpected, f"BizApiClient 出现非只读方法: {unexpected}"
     for m in method_names:
@@ -123,15 +130,22 @@ def _tool_spec_names(tree: ast.Module) -> list[str]:
     raise AssertionError("未找到 TOOL_SPECS 定义")
 
 
-def test_tool_specs_exactly_six_readonly() -> None:
+def test_tool_specs_readonly_and_controlled_sync() -> None:
     tree = _module(BIZ_TOOLS)
-    names = _tool_spec_names(tree)
-    assert set(names) == BIZ_TOOL_NAMES, f"只读业务工具集合不符: {names}"
-    assert len(names) == 6
+    names = set(_tool_spec_names(tree))
+    assert names == BIZ_TOOL_NAMES, f"业务工具集合不符: {names}"
+    readonly = {
+        "list_stores", "list_products", "get_product",
+        "list_orders", "get_order", "get_inventory",
+        "list_sync_tasks", "get_sync_task",
+    }
+    controlled = {"trigger_sync"}  # 受控只读同步触发（固定 POST，无平台写）
+    assert readonly | controlled == BIZ_TOOL_NAMES
+    for n in readonly:
+        assert n.startswith(("list_", "get_")), f"只读工具应为 list_/get_: {n}"
     for n in names:
-        assert n.startswith(("list_", "get_")), f"业务工具应为只读动词: {n}"
         assert not re.search(r"(write|create|update|delete|execute|sql|shell|run_|http_)", n), (
-            f"出现非只读工具名: {n}"
+            f"出现非只读/任意工具名: {n}"
         )
 
 

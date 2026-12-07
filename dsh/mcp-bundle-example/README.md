@@ -5,9 +5,10 @@
 
 - 目标 DSH：`@deepseek-ai/dsh` 0.2.2-rc.5（`@deepseek-ai/dsh-mcp-client`，`transport: streamable-http`）
 - 工具命名：`mcp__<serverName>__<tool>`，本示例 `serverName: demo` → `mcp__demo__<tool>`
-- 暴露工具（P2.6-006）：
+- 暴露工具（P2.6-006 + P2.8-06）：
   - `system_ping`（健康/连通性）
   - 只读业务工具：`list_stores`、`list_products`、`get_product`、`list_orders`、`get_order`、`get_inventory`
+  - P2.8-06 同步工具：`list_sync_tasks`、`get_sync_task`（只读查询）+ `trigger_sync`（受控**只读**同步触发，仅 products/orders/inventory）
 
 ## P2.7-001 用户级身份（核心变更）
 
@@ -67,12 +68,14 @@ curl http://127.0.0.1:8000/health
 # 或 Plugins -> Add plugin -> 选择本目录
 ```
 
-1. 新会话中应出现 `mcp__demo__*` 工具（`listTools` 发现 7 个工具）。
-2. 调用 `mcp__demo__system_ping` → 返回 `status=ok`、`version=0.3.0`。
+1. 新会话中应出现 `mcp__demo__*` 工具（`listTools` 发现 **10 个**工具：system_ping + 6 只读业务 + 3 同步）。
+2. 调用 `mcp__demo__system_ping` → 返回 `status=ok`、`version=0.4.0`。
 3. 调用 `mcp__demo__list_stores` → 返回**当前登录用户活动组织**的店铺列表（未见其他组织的店）。
 4. 调用 `mcp__demo__list_products {store_id}` / `mcp__demo__get_order {store_id, order_id}`
    验证商品/订单/库存（订单买家 PII 默认脱敏）。
-5. 切换组织：在 Web/DSH 显式切换（E5），MCP 换发的用户 JWT 随之变更；**不是 MCP 工具参数**。
+5. 同步：`mcp__demo__list_sync_tasks`（只读查询本 org 任务）、
+   `mcp__demo__trigger_sync {store_id, resource:"products"}`（受控只读触发，仅 products/orders/inventory）。
+6. 切换组织：在 Web/DSH 显式切换（E5），MCP 换发的用户 JWT 随之变更；**不是 MCP 工具参数**。
 
 ## 健康检查 / 认证失败处理
 

@@ -13,7 +13,7 @@
 | 项 | 值 |
 |---|---|
 | 服务名 `serverInfo.name` | `crossborder-ai-mcp` |
-| 版本 `serverInfo.version` | `0.3.0`（P2.7-001 用户级身份） |
+| 版本 `serverInfo.version` | `0.4.0`（P2.8-06 同步查询/受控触发 + P2.7-001 用户级身份） |
 | 传输 | MCP Streamable HTTP（`POST/GET/DELETE /mcp`，`json_response=true`） |
 | 默认监听 | `http://127.0.0.1:8000/mcp`（可用 `MCP_HOST`/`MCP_PORT` 覆盖） |
 | 健康检查 | `GET /health`（免认证，仅存活探测，不暴露工具/身份） |
@@ -33,9 +33,13 @@
 | `list_orders` | 订单列表（时间窗 ≤15 天；买家 PII 默认脱敏） | ✅ |
 | `get_order` | 订单详情（买家 PII 默认脱敏） | ✅ |
 | `get_inventory` | 库存详情（按 item_id，可选 model_id） | ✅ |
+| `list_sync_tasks` | 当前用户组织的同步任务列表（P2.8-06；只读） | ✅ |
+| `get_sync_task` | 单个同步任务详情（进度/结果/错误/时间；P2.8-06；只读） | ✅ |
+| `trigger_sync` | 受控**只读**同步触发（仅 products/orders/inventory；平台侧只读；P2.8-06） | ✅（只读同步） |
 
 > 6 个只读业务工具的完整规范（用途/参数 Schema/边界/身份认证/组织隔离/店铺权限/统一错误/
-> 结构化返回/请求追踪/超时/DSH 演示）见 **§12（P2.6-006）**。本节起为 `system_ping` 历史说明。
+> 结构化返回/请求追踪/超时/DSH 演示）见 **§12（P2.6-006）**；3 个同步工具（查询 + 受控只读触发）见 **§16（P2.8-06）**。
+> 本节起为 `system_ping` 历史说明。
 
 ### 2.1 `system_ping`
 
@@ -434,7 +438,9 @@ DSH Agent
 
 - **不返回** access_token / secret / 内部加密字段；仅透传后端已脱敏业务投影。
 - **不返回明文买家 PII**：订单收件人默认 `masked=true`（占位），无明文参数可开启。
-- **无写能力、无绕过**：仅注册 6 个 GET 工具；注册表经测试校验不含 write/execute/sql/http 类工具。
+- **无写能力、无绕过**：本节 6 个只读业务工具仅注册 GET；注册表经测试校验不含 write/execute/sql/http 类工具。
+  （**P2.8-06 另增**只读同步查询 `list_sync_tasks`/`get_sync_task` 与受控只读同步触发 `trigger_sync`，见 **§16**；
+  `trigger_sync` 仅「平台只读拉取→本地镜像」，平台侧不写、无通用写/任意 HTTP。）
 - **租户隔离在服务端**：MCP 不信任客户端租户标识，org 由服务端凭证解析。
 
 ### 12.7 DSH 侧接入（配置 + 健康检查 + 工具调用验证 + 认证失败处理 + 演示）
@@ -463,7 +469,7 @@ curl http://127.0.0.1:8000/health
 **(c) 安装 bundle 并做工具调用验证**
 1. Plugins → Add plugin → 选择 `E:\Project\crossborder-ai\dsh\mcp-bundle-example`
    （或 `plugin_manager` → `install_bundle` → `target = ...\dsh\mcp-bundle-example`）；
-2. 新会话应出现 `mcp__demo__*` 工具（7 个：system_ping + 6 只读业务工具）；
+2. 新会话应出现 `mcp__demo__*` 工具（当前共 **10 个**：system_ping + 6 只读业务 + 3 同步 `list_sync_tasks`/`get_sync_task`/`trigger_sync`；见 §16）；
 3. 调用 `mcp__demo__system_ping` → `status=ok`、`version=0.2.0`；调用失败见 (d)。
 
 **(d) 认证失败处理**
@@ -627,5 +633,44 @@ pwsh -File mcp\verify_biz_live.ps1               # P2.6-006 设备凭证业务�
 > 说明：本集成测试在**真实后端**上验证了 SEC-1 成员实时校验（禁用成员 403）、跨租户 403、L1 能力门控
 > （空 scope → 403 capability_not_supported）、多组织 org_required 与 6 工具按 org 工作；所有拒绝均为
 > **结构化 fail-closed**，无数据泄露。**真实 Shopee / MySQL8 InnoDB 并发 / Redis / 真实 TLS / DSH 桌面 GUI = NOT VERIFIED**。
+
+---
+
+## 16. P2.8-06 只读同步工具（同步查询 + 受控只读触发）
+
+> 状态：**已实现并经真实后端（真实 Catalog 同步引擎，SQLite + MockShopeeClient）+ 真实 MCP 集成验证**；
+> `verify_sync_tools.py` **19/19**、`verify_identity_integration.py` **33/33**（含同步段）。真实 Shopee / MySQL8 / Redis = NOT VERIFIED。
+> 完整说明见 **`docs/P2.8_DSH_INTEGRATION.md`**。服务实现：`mcp/server/biz_client.py`、`mcp/server/biz_tools.py`。
+
+### 16.1 工具
+
+| 工具 | 用途 | 必填参数 | 可选参数（边界） | 返回 `data` |
+|---|---|---|---|---|
+| `list_sync_tasks` | 当前用户组织的同步任务列表（只读，GET `/api/v1/sync/jobs`） | — | `store_id`(≥1)、`limit`(1..200，默认50) | `{items:[SyncTask]}` |
+| `get_sync_task` | 单个同步任务详情（只读，GET `/api/v1/sync/jobs/{id}`） | `job_id`(≥1) | — | `SyncTask` |
+| `trigger_sync` | 受控**只读**同步触发（POST `/api/v1/sync/jobs` `{store_id,resources:[resource],job_type,run_immediately:true}`） | `store_id`(≥1)、`resource`(`products`\|`orders`\|`inventory`) | `job_type`(`incremental`\|`full`) | `{items:[SyncTask]}` |
+
+- **仅只读同步**：`trigger_sync.resource` 为枚举 products/orders/inventory（无写/新增类资源）；平台侧**永不写入**，只从平台拉取 → 写本地镜像。
+- **受控**：无自由 `scope`/`body`/`query`/`url` 参数，Agent 不能构造任意请求；后端再校验 store 属当前 org、角色 owner/admin/operator、能力门控。
+- **任务投影脱敏**：数据字段 `id/job_id,store_id,platform,resource,job_type,sync_type,status,attempts,scope,started_at,finished_at,stats,error`；MCP 边界剔除 `organization_id`/`requested_by_user_id`/`idempotency_key`。
+- **状态**：`pending`→`running`→`success`/`partial_success`/`failed`，可 `cancelled`（终态）。
+
+### 16.2 安全与隔离（验收相关）
+
+- **无 org/user_id 参数**：三工具 schema 断言无 org/user_id/device_id。
+- **同步查询按用户 org**：`list_sync_tasks` / `get_sync_task` 由后端按用户 JWT 解析的 org 过滤；A/B 各见各 org，互不可见。
+- **跨租户正确拒绝**：`trigger_sync` 跨租户 store → **403 forbidden**；`get_sync_task` 他人任务 → **404 not_found**；**多组织无活动组织** → **org_required(409)**；**禁用成员** → **403**；**空 scope 店铺**触发 → 任务 **FAILED**（能力门控 fail-closed，非 SUCCESS）。
+
+### 16.3 自动化测试（真实运行）
+
+| 测试 | 命令 | 结果 |
+|---|---|---|
+| 同步工具契约（Fake 内部 API + Fake 身份端点） | `mcp\.venv\Scripts\python.exe tests\verify_sync_tools.py` | **19/19 PASS** |
+| **TASK-06 用户级身份 + 同步端到端** | `mcp\verify_integration.ps1` | **33/33 PASS** |
+
+> 实测节选：`trigger_sync(products, store 101) -> status=success created=3`；`list_sync_tasks A -> ids=[1]/store101`、
+> `B -> ids=[2]/store201`；`跨租户 trigger -> 403`、`跨租户 get -> 404`；`禁用成员 -> 403`；`org_required(409)`。
+> **真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
+
 
 

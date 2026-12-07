@@ -18,6 +18,8 @@
      F. **Mock/真实区分**：结果信封 ``mock=true`` + ``source=internal-business-api``（Mock 平台客户端）。
      G. **多组织**：多组织且无活动组织 -> org_required（不随便选）。
      H. **无权限**：跨租户 store -> 403；空 scope 店铺能力门控 -> 403 capability_not_supported（L1 fail-closed）。
+     S. **P2.8-06 同步查询/受控触发**：trigger_sync 受控只读触发；list_sync_tasks/get_sync_task 按用户 org
+        隔离（A/B 各见各 org 任务）；跨租户 trigger -> 403、跨租户 get -> 404；禁用成员/多组织/空 scope 正确拒绝。
 
 运行（mcp venv，工作目录 mcp/）：
     .venv\\Scripts\\python.exe tests\\verify_identity_integration.py
@@ -128,6 +130,7 @@ async def _with_session(mcp_url: str, credential: str | None, body):
 
 async def _run_checks(mcp_url: str) -> None:
     raw_all: list[str] = []
+    jobs: dict[str, int | None] = {}
 
     # 0. 未认证 -> 401
     async with httpx2.AsyncClient(timeout=10) as c:
@@ -190,6 +193,37 @@ async def _run_checks(mcp_url: str) -> None:
         check("D get_inventory ok", gi.get("ok") is True and (gi.get("data") or {}).get("item_id") == 1,
               f"data.item_id={(gi.get('data') or {}).get('item_id')}")
 
+        # ---- P2.8-06: 同步查询按用户 org + 受控只读同步触发 ----
+        trig = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_A, "resource": "products"}))
+        raw_all.append(json.dumps(trig, ensure_ascii=False))
+        titems = (trig.get("data") or {}).get("items") or []
+        ajob = titems[0] if titems else {}
+        jobs["a"] = ajob.get("id")
+        check("SYNC A trigger_sync(products, store 101) ok（真实后端受控只读同步）",
+              trig.get("ok") is True and ajob.get("id") is not None and str(ajob.get("status") or "") != "",
+              f"job={ajob.get('id')} status={ajob.get('status')} created={(ajob.get('stats') or {}).get('created')}")
+
+        lst = _parse_tool_result(await session.call_tool("list_sync_tasks", {}))
+        raw_all.append(json.dumps(lst, ensure_ascii=False))
+        litms = (lst.get("data") or {}).get("items") or []
+        a_ids = [j.get("id") for j in litms]
+        a_stores = {j.get("store_id") for j in litms}
+        check("SYNC list_sync_tasks 按用户 org（A 仅见本 org 任务，含刚触发任务）",
+              lst.get("ok") is True and jobs["a"] in a_ids and a_stores <= {STORE_A},
+              f"ids={a_ids} stores={sorted(x for x in a_stores if x is not None)}")
+
+        gt = _parse_tool_result(await session.call_tool("get_sync_task", {"job_id": jobs["a"]}))
+        raw_all.append(json.dumps(gt, ensure_ascii=False))
+        check("SYNC get_sync_task ok + 输出无 organization_id",
+              gt.get("ok") is True and (gt.get("data") or {}).get("id") == jobs["a"]
+              and "organization_id" not in json.dumps(gt), f"id={(gt.get('data') or {}).get('id')}")
+
+        ct = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_B, "resource": "products"}))
+        raw_all.append(json.dumps(ct, ensure_ascii=False))
+        check("SYNC 跨租户 trigger store 201 -> 403 forbidden（无 org 越权）",
+              ct.get("ok") is False and (ct.get("error") or {}).get("code") == "forbidden"
+              and (ct.get("error") or {}).get("http_status") == 403, f"err={ct.get('error')}")
+
         # A: 传额外 org 参数不改变身份/租户
         body = _parse_tool_result(await session.call_tool(
             "list_products", {"store_id": STORE_A, "org": "org-c", "organization_id": 3}))
@@ -219,7 +253,36 @@ async def _run_checks(mcp_url: str) -> None:
               body.get("ok") is True and STORE_B in ids and STORE_A not in ids and STORE_C not in ids,
               f"ids={ids}")
 
+        # P2.8-06: B 触发本 org 只读同步，并验证 sync 查询按 org 隔离（看不到 A 的任务）
+        trig = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_B, "resource": "products"}))
+        raw_all.append(json.dumps(trig, ensure_ascii=False))
+        titems = (trig.get("data") or {}).get("items") or []
+        bjob = titems[0] if titems else {}
+        jobs["b"] = bjob.get("id")
+        check("SYNC B trigger_sync(store 201) ok", trig.get("ok") is True and bjob.get("id") is not None,
+              f"job={bjob.get('id')} status={bjob.get('status')}")
+
+        lst = _parse_tool_result(await session.call_tool("list_sync_tasks", {}))
+        raw_all.append(json.dumps(lst, ensure_ascii=False))
+        bitms = (lst.get("data") or {}).get("items") or []
+        b_ids = [j.get("id") for j in bitms]
+        b_stores = {j.get("store_id") for j in bitms}
+        check("SYNC B list_sync_tasks 仅见本 org(store 201) 任务，看不到 A 的任务",
+              lst.get("ok") is True and b_stores <= {STORE_B} and jobs.get("a") not in b_ids,
+              f"ids={b_ids} stores={sorted(x for x in b_stores if x is not None)}")
+
     await _with_session(mcp_url, DEVICE_SECRET_B, body_b)
+
+    # ---- P2.8-06: 跨租户读取他人任务 -> not_found（fail-closed）----
+    async def body_a2(session):
+        gt = _parse_tool_result(await session.call_tool("get_sync_task", {"job_id": jobs["b"]}))
+        raw_all.append(json.dumps(gt, ensure_ascii=False))
+        check("SYNC 跨租户 get_sync_task(org B 的任务) -> not_found（fail-closed）",
+              gt.get("ok") is False and (gt.get("error") or {}).get("code") == "not_found"
+              and (gt.get("error") or {}).get("http_status") == 404, f"job_b={jobs.get('b')} err={gt.get('error')}")
+
+    if jobs.get("b") is not None:
+        await _with_session(mcp_url, DEVICE_SECRET_A, body_a2)
 
     # ---- C: Backend 再校验 Membership —— 禁用成员 -> 403 ----
     async def body_disabled(session):
@@ -228,6 +291,11 @@ async def _run_checks(mcp_url: str) -> None:
         check("C 禁用成员设备 -> Backend 拒绝（403 forbidden，成员实时校验）",
               body.get("ok") is False and (body.get("error") or {}).get("http_status") == 403,
               f"err={body.get('error')}")
+        # P2.8-06: 禁用成员看同步任务同样被拒（Backend 成员实时校验）
+        sc = _parse_tool_result(await session.call_tool("list_sync_tasks", {}))
+        raw_all.append(json.dumps(sc, ensure_ascii=False))
+        check("SYNC 禁用成员 list_sync_tasks -> 403（成员实时校验）",
+              sc.get("ok") is False and (sc.get("error") or {}).get("http_status") == 403, f"err={sc.get('error')}")
 
     await _with_session(mcp_url, DEVICE_SECRET_DISABLED, body_disabled)
 
@@ -242,6 +310,14 @@ async def _run_checks(mcp_url: str) -> None:
         check("H 空 scope 店铺 -> 403 capability_not_supported（无权限 fail-closed）",
               body.get("ok") is False and (body.get("error") or {}).get("code") == "capability_not_supported"
               and (body.get("error") or {}).get("http_status") == 403, f"err={body.get('error')}")
+        # P2.8-06: 空 scope 店铺触发同步 -> 任务 FAILED（能力门控 fail-closed，不误报成功）
+        tj = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_C, "resource": "products"}))
+        raw_all.append(json.dumps(tj, ensure_ascii=False))
+        tj_items = (tj.get("data") or {}).get("items") or []
+        tjob = tj_items[0] if tj_items else {}
+        check("SYNC 空 scope 店铺 trigger -> 任务 FAILED（能力门控 fail-closed，非 SUCCESS）",
+              tj.get("ok") is True and str(tjob.get("status") or "").lower() == "failed" and bool(tjob.get("error")),
+              f"status={tjob.get('status')} error={str(tjob.get('error'))[:60]}")
 
     await _with_session(mcp_url, DEVICE_SECRET_C, body_c)
 
@@ -252,6 +328,11 @@ async def _run_checks(mcp_url: str) -> None:
         check("G 多组织且无活动组织 -> org_required（不随便选）",
               body.get("ok") is False and (body.get("error") or {}).get("code") == "org_required",
               f"err={body.get('error')}")
+        # P2.8-06: 多组织无活动组织时同步查询同样要求先选组织（不随便选）
+        sc = _parse_tool_result(await session.call_tool("list_sync_tasks", {}))
+        raw_all.append(json.dumps(sc, ensure_ascii=False))
+        check("SYNC 多组织无活动组织 list_sync_tasks -> org_required",
+              sc.get("ok") is False and (sc.get("error") or {}).get("code") == "org_required", f"err={sc.get('error')}")
 
     await _with_session(mcp_url, DEVICE_SECRET_MULTI, body_multi)
 

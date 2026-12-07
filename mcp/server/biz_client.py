@@ -192,6 +192,79 @@ class BizApiClient:
             message = f"业务内部 API 返回 HTTP {response.status_code}"
         return code or _STATUS_CODE_MAP.get(response.status_code, "upstream_error"), message
 
+    async def _post(
+        self,
+        path: str,
+        json_body: dict[str, Any] | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> Any:
+        """受控 POST（**仅**用于「只读同步任务触发」，见 ``trigger_sync``）。
+
+        与 ``_get`` 的差异仅在于 HTTP 方法/请求体；**错误映射 / 超时 / 追踪语义完全一致**。
+        本方法**不**用于任何对平台或业务数据的写操作：它只调用后端 ``POST /api/v1/sync/jobs``
+        创建一个「从 Shopee 只读拉取 → 本地镜像」的同步任务（run_immediately），平台侧全程只读。
+        """
+        rid = request_id or uuid.uuid4().hex
+        self.last_request_id = rid
+
+        if not self.token:
+            raise BizApiError(
+                "credential_unavailable",
+                "缺少用户凭证（未注入 per-request 用户 JWT，已拒绝调用）",
+                http_status=None,
+                request_id=rid,
+            )
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-Request-Id": rid,
+            "User-Agent": "crossborder-ai-mcp/0.4",
+        }
+
+        try:
+            async with httpx2.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    f"{self.base_url}{path}", json=json_body or {}, headers=headers
+                )
+        except httpx2.TimeoutException as exc:
+            raise BizApiError(
+                "upstream_timeout",
+                f"业务内部 API 调用超时（>{self.timeout:g}s）",
+                http_status=504,
+                request_id=rid,
+            ) from exc
+        except httpx2.HTTPError as exc:
+            raise BizApiError(
+                "upstream_unavailable",
+                "业务内部 API 不可达",
+                http_status=502,
+                request_id=rid,
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - 兜底：任何异常均 fail-closed
+            raise BizApiError(
+                "upstream_unavailable",
+                "业务内部 API 调用失败",
+                http_status=502,
+                request_id=rid,
+            ) from exc
+
+        if response.status_code >= 400:
+            code, message = self._error_from_response(response)
+            raise BizApiError(code, message, http_status=response.status_code, request_id=rid)
+
+        try:
+            return response.json()
+        except Exception as exc:  # noqa: BLE001
+            raise BizApiError(
+                "upstream_invalid_response",
+                "业务内部 API 返回非 JSON 响应",
+                http_status=502,
+                request_id=rid,
+            ) from exc
+
     # ------------------------------------------------------------------
     # 业务只读方法（仅 GET；不含写能力）
     # ------------------------------------------------------------------
@@ -276,6 +349,45 @@ class BizApiClient:
             {"model_id": model_id},
             request_id=request_id,
         )
+
+    # ------------------------------------------------------------------
+    # 只读同步任务（P2.8-06）：查询（只读 GET）+ 受控触发（只读同步，POST）
+    # ------------------------------------------------------------------
+    async def list_sync_tasks(
+        self,
+        *,
+        store_id: int | None = None,
+        limit: int = 50,
+        request_id: str | None = None,
+    ) -> Any:
+        """列出**当前用户组织**的同步任务（后端按 org 过滤；可选 store_id 过滤）。"""
+        params = {"limit": limit, "store_id": store_id}
+        return await self._get("/api/v1/sync/jobs", params, request_id=request_id)
+
+    async def get_sync_task(self, job_id: int, *, request_id: str | None = None) -> Any:
+        """读取单个同步任务（进度/结果/错误/时间）；跨租户/不存在 -> 404。"""
+        return await self._get(f"/api/v1/sync/jobs/{int(job_id)}", {}, request_id=request_id)
+
+    async def trigger_sync(
+        self,
+        store_id: int,
+        resource: str,
+        *,
+        job_type: str = "incremental",
+        request_id: str | None = None,
+    ) -> Any:
+        """受控触发一次**只读**同步（从平台拉取 → 本地镜像）。
+
+        仅创建并立即执行一个「只读同步」任务；后端再校验：store 属于当前 org、
+        用户角色为 owner/admin/operator、能力门控通过。平台侧永远只读（不写 Shopee）。
+        """
+        body = {
+            "store_id": int(store_id),
+            "resources": [resource],
+            "job_type": job_type,
+            "run_immediately": True,
+        }
+        return await self._post("/api/v1/sync/jobs", body, request_id=request_id)
 
 
 __all__ = ["BizApiClient", "BizApiError", "MAX_PAGE_SIZE", "DEFAULT_PAGE_SIZE"]

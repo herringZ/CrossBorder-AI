@@ -16,7 +16,7 @@
   7. 组织隔离：工具**从不**发送 org 参数（org 由后端 SEC-1 依用户身份解析）
   8. fail-closed：无设备凭证 -> unauthorized（不发起任何上游）；无效凭证 -> 拒绝
   9. 数据最小暴露：响应剔除 organization_id/user_id/device_id；不含设备凭证/JWT 明文
- 10. 只读 & 无绕过：注册工具仅 7 个（含 6 业务 + system_ping）；无 write/execute/sql 等；
+ 10. 只读 & 无绕过：注册工具含 6 业务 + system_ping（P2.8-06 另含 3 同步工具）；无 write/execute/sql 等；
      业务工具输入 schema 不含 org/organization_id/user_id 参数
 
 退出码 0 仅当全部通过。真实后端集成见 ``verify_identity_live.py``。
