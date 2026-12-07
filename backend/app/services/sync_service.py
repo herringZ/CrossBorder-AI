@@ -22,7 +22,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_, and_
 from sqlalchemy.orm import Session
 
 from app.adapters.platforms.shopee.client import ShopeeClient
@@ -214,6 +214,39 @@ class SyncService:
         )
         return self.session.execute(stmt).scalars().first()
 
+    def _reap_stale_running(self, store_id: int, resource: SyncResource) -> None:
+        """回收卡死（worker 崩溃/被杀）的 PENDING/RUNNING 任务（Reviewer M3）。
+
+        阈值 3600s（远大于单次同步 timeout）；仅动本租户本店本资源；标记 FAILED + 错误码，
+        使去重不再永久阻塞该店该资源的后续同步。修复后由下一次调度/手动触发重新入队。
+        """
+        cutoff = _now() - timedelta(seconds=3600)
+        cond = or_(
+            and_(
+                SyncJob.status == SyncJobStatus.RUNNING,
+                SyncJob.started_at.is_not(None),
+                SyncJob.started_at < cutoff,
+            ),
+            and_(
+                SyncJob.status == SyncJobStatus.PENDING,
+                SyncJob.created_at < cutoff,
+            ),
+        )
+        stmt = select(SyncJob).where(
+            SyncJob.organization_id == self.context.organization_id,
+            SyncJob.store_id == store_id,
+            SyncJob.resource == resource,
+            cond,
+        )
+        reaped = False
+        for job in self.session.execute(stmt).scalars().all():
+            job.status = SyncJobStatus.FAILED
+            job.error_message = "stale_running_reaped"
+            job.finished_at = _now()
+            reaped = True
+        if reaped:
+            self.session.flush()
+
     def create_job(
         self,
         store_id: int,
@@ -239,6 +272,9 @@ class SyncService:
         store = StoreRepository(self.session, self.context).get(store_id)
         if store is None:
             raise SyncConfigNotFound("店铺不存在")
+
+        # 回收卡死任务后再去重（避免 worker 崩溃导致永久无法再同步，Reviewer M3）
+        self._reap_stale_running(store_id, res)
 
         if dedup:
             existing = self._find_inflight(store_id, res)

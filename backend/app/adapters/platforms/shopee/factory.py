@@ -115,7 +115,7 @@ def resolve_shopee_client_mode(settings: Any | None = None) -> ShopeeClientMode:
     - 生产环境显式设为 ``mock`` -> ``ShopeeClientModeError``（生产禁止 Mock）。
     """
     settings = _get_settings(settings)
-    raw = os.environ.get(ENV_SHOPEE_CLIENT_MODE)
+    raw = getattr(settings, "shopee_client_mode", None) or os.environ.get(ENV_SHOPEE_CLIENT_MODE)
     prod = is_production(settings)
 
     if raw is None or not str(raw).strip():
@@ -140,7 +140,12 @@ def resolve_shopee_client_mode(settings: Any | None = None) -> ShopeeClientMode:
 # Live 配置校验 / 构造
 # ---------------------------------------------------------------------------
 def _resolve_api_environment() -> str:
-    env = (os.environ.get(ENV_SHOPEE_API_ENVIRONMENT) or "sandbox").strip().lower()
+    s = _get_settings(None)
+    env = (
+        getattr(s, "shopee_api_environment", None)
+        or os.environ.get(ENV_SHOPEE_API_ENVIRONMENT)
+        or "sandbox"
+    ).strip().lower()
     if env not in _VALID_API_ENVIRONMENTS:
         raise ShopeeLiveConfigError(
             f"非法 {ENV_SHOPEE_API_ENVIRONMENT}={env!r}（应为 {'|'.join(_VALID_API_ENVIRONMENTS)}）"
@@ -149,7 +154,10 @@ def _resolve_api_environment() -> str:
 
 
 def _resolve_timeout() -> float:
-    raw = os.environ.get(ENV_SHOPEE_TIMEOUT_SECONDS)
+    s = _get_settings(None)
+    raw = getattr(s, "shopee_timeout_seconds", None)
+    if raw is None or str(raw).strip() == "":
+        raw = os.environ.get(ENV_SHOPEE_TIMEOUT_SECONDS)
     if raw is None or not str(raw).strip():
         return DEFAULT_TIMEOUT_SECONDS
     try:
@@ -166,7 +174,8 @@ def _resolve_timeout() -> float:
 
 
 def _resolve_region() -> str:
-    return (os.environ.get(ENV_SHOPEE_REGION) or "SG").strip().upper()
+    s = _get_settings(None)
+    return (getattr(s, "shopee_region", None) or os.environ.get(ENV_SHOPEE_REGION) or "SG").strip().upper()
 
 
 def validate_live_config(settings: Any | None = None) -> dict[str, str]:

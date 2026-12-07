@@ -27,7 +27,7 @@ x-backend-env: &backend-env
   # JWT 签发/校验一致性（颁发者/受众）
   AUTH_JWT_ALGORITHM: ${AUTH_JWT_ALGORITHM:-HS256}
   AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-crossborder-ai}
-  AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-crossborder-ai-web}
+  AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-web,mcp-backend}
   SECURITY_CONFIG_STRICT: "true"
 
 services:

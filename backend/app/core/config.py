@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     # 与店铺 Token 分离；仅服务端内部使用，不进日志/响应。
     shopee_partner_id: str | None = Field(default=None, repr=False)
     shopee_partner_key: str | None = Field(default=None, repr=False)
+    # P2.8：Shopee 客户端配置（统一走 pydantic .env 源，工厂读取时 settings 优先、os.environ 兜底）
+    shopee_client_mode: str | None = None            # mock | live（缺省按环境：生产 live/非生产 mock）
+    shopee_api_environment: str | None = None        # sandbox | production
+    shopee_region: str | None = None                 # SG / CN / TW ...
+    shopee_timeout_seconds: float | None = None      # 请求超时（秒）
 
     # --- Token 自动刷新（P2.6-002-05）---
     token_refresh_enabled: bool = False
@@ -156,7 +161,7 @@ class Settings(BaseSettings):
     registration_mode: str = "invite"
     # 非生产环境在密码重置请求响应中回传 reset_token（便于无邮件基础设施时端到端测试）。
     # 生产环境必须为 false（默认 true 仅用于本地 dev/test；生产 .env 设为 false）。
-    password_reset_return_token: bool = True
+    password_reset_return_token: bool = False
     # 邀请/刷新/重置令牌的 HMAC pepper；缺省回退 DEVICE_CREDENTIAL_PEPPER（启动期必填）。
     auth_token_pepper: str | None = Field(default=None, repr=False)
 

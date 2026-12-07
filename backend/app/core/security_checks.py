@@ -85,5 +85,10 @@ def validate_security_configuration(
             raise SecurityConfigError(
                 "生产环境检测到占位密钥，拒绝启动: " + ", ".join(weak)
             )
+        # P2.8（Reviewer M4）：生产环境禁止 password_reset_return_token=True（会回传明文重置令牌→账号接管）
+        if getattr(settings, "password_reset_return_token", False):
+            raise SecurityConfigError(
+                "生产环境禁止 password_reset_return_token=True（回传明文重置令牌存在账号接管风险，请置 false）"
+            )
 
     logger.info("安全配置校验通过（必需密钥均已配置）")

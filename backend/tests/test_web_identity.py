@@ -268,7 +268,12 @@ def test_change_password_invalidates_access_token(client: TestClient) -> None:
 # --------------------------------------------------------------------------- #
 # 密码重置（一次性、短时）
 # --------------------------------------------------------------------------- #
-def test_password_reset_flow(client: TestClient) -> None:
+def test_password_reset_flow(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # P2.8 Reviewer M4：生产默认 password_reset_return_token=False（防账号接管）；
+    # dev/test 显式开启以验证端到端重置流程。
+    from app.core.config import get_settings as _gs
+
+    monkeypatch.setattr(_gs(), "password_reset_return_token", True, raising=False)
     r = client.post("/api/v1/auth/password-reset/request", json={"email": "owner@example.com"})
     assert r.status_code == 202, r.text
     token = r.json().get("reset_token")
