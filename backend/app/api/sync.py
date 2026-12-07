@@ -44,6 +44,7 @@ from app.services.sync_service import (
     serialize_config,
     serialize_job,
 )
+from app.services.sync_state import SyncJobStateError
 
 router = APIRouter(prefix="/api/v1/sync", tags=["sync"])
 
@@ -86,6 +87,8 @@ def _map(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail="同步配置或店铺不存在")
     if isinstance(exc, SyncInvalidResource):
         raise HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, SyncJobStateError):
+        raise HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, SyncError):
         raise HTTPException(status_code=409, detail=str(exc))
     raise exc
@@ -253,7 +256,7 @@ def list_jobs(
 
 @router.get("/jobs/{job_id}")
 def get_job(
-    job_id: int,
+    job_id: str,
     ctx: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
     client: ShopeeClient = Depends(get_shopee_client),
@@ -261,14 +264,16 @@ def get_job(
 ) -> dict:
     svc = _svc(ctx, db, client, registry)
     try:
-        return serialize_job(svc.get_job(job_id))
+        real_id = svc.resolve_job_id(job_id)
+        return serialize_job(svc.get_job(real_id))
     except Exception as exc:  # noqa: BLE001
         _map(exc)
 
 
 @router.post("/jobs/{job_id}/run")
 def run_job(
-    job_id: int,
+    job_id: str,
+    resume: bool = False,
     ctx: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
     client: ShopeeClient = Depends(get_shopee_client),
@@ -277,14 +282,15 @@ def run_job(
     _require_operator(ctx)
     svc = _svc(ctx, db, client, registry)
     try:
-        return svc.run_job(job_id)
+        real_id = svc.resolve_job_id(job_id)
+        return svc.run_job(real_id, resume=resume)
     except Exception as exc:  # noqa: BLE001
         _map(exc)
 
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(
-    job_id: int,
+    job_id: str,
     ctx: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
     client: ShopeeClient = Depends(get_shopee_client),
@@ -293,7 +299,8 @@ def cancel_job(
     _require_operator(ctx)
     svc = _svc(ctx, db, client, registry)
     try:
-        return serialize_job(svc.cancel_job(job_id))
+        real_id = svc.resolve_job_id(job_id)
+        return serialize_job(svc.cancel_job(real_id))
     except Exception as exc:  # noqa: BLE001
         _map(exc)
 

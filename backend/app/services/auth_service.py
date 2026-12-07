@@ -34,6 +34,7 @@ from app.security.identity_tokens import (
 )
 from app.security.jwt import JWTError, decode_hs256, encode_hs256
 from app.security.password import hash_password, verify_password
+from app.security.token_revocation import revoke_access_token
 from app.services.audit_service import AuditService
 from app.services.organization_service import OrganizationService
 from app.services.rate_limit import auth_rate_limit
@@ -444,7 +445,34 @@ class AuthService:
     # ------------------------------------------------------------------ #
     # 登出
     # ------------------------------------------------------------------ #
-    def logout(self, *, refresh_token: str | None) -> dict:
+    def logout(self, *, refresh_token: str | None, authorization: str | None = None) -> dict:
+        # L4（P2.9-05）：登出即时失效访问令牌 —— 读取 Authorization 头中的访问令牌 jti，
+        # 写入撤销黑名单直到其 exp（改密/重置仍经 auth_epoch 全量失效）。无访问令牌则仅吊销 refresh。
+        access_revoked = False
+        if authorization:
+            from app.security.auth import extract_bearer_token
+
+            token = extract_bearer_token(authorization)
+            if token:
+                try:
+                    claims = decode_hs256(
+                        token,
+                        self.settings.auth_jwt_secret,
+                        algorithm=self.settings.auth_jwt_algorithm,
+                        leeway=self.settings.auth_leeway_seconds,
+                        issuer=self.settings.auth_jwt_issuer,
+                        audience=self.settings.accepted_audiences,
+                    )
+                    jti = claims.get("jti")
+                    exp = claims.get("exp")
+                    if jti and exp is not None:
+                        ttl = int(float(exp) - time.time())
+                        if ttl > 0 and bool(getattr(self.settings, "web_logout_revoke_access_token", True)):
+                            revoke_access_token(str(jti), ttl)
+                            access_revoked = True
+                except (JWTError, ValueError, TypeError):
+                    # 令牌非法/过期：无需吊销（本已不可用）。登出仍成功。
+                    pass
         if refresh_token:
             row = self.session.execute(
                 select(AuthRefreshToken).where(
@@ -460,7 +488,7 @@ class AuthService:
                     object_type="auth_refresh_token",
                     object_id=row.jti,
                 )
-        return {"status": "logged_out"}
+        return {"status": "logged_out", "access_token_revoked": access_revoked}
 
     # ------------------------------------------------------------------ #
     # 当前用户

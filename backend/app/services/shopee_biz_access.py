@@ -41,6 +41,7 @@ from app.adapters.platforms.shopee.models import (
     VerificationStatus,
 )
 from app.adapters.platforms.shopee.registry import CapabilityRegistry
+from app.adapters.platforms.shopee.token_manager import TokenManager
 from app.models.enums import (
     AccountStatus,
     CredentialType,
@@ -190,6 +191,7 @@ def resolve_biz_access(
     *,
     client: ShopeeClient,
     registry: CapabilityRegistry | None = None,
+    token_manager: TokenManager | None = None,
 ) -> StoreAccessContext:
     """把 (TenantContext, store_id) 解析为可执行的 StoreAccessContext。
 
@@ -198,6 +200,10 @@ def resolve_biz_access(
     - store 不存在 -> ``BizStoreNotFound``（404）
     - store 未授权/无账号/不可用 -> ``BizStoreNotAuthorized``（409）
     - 凭证缺失/失效 -> ``BizCredentialUnavailable``（401）
+
+    P2.9-05 可靠性：默认注入 ``TokenManager`` —— 业务/同步链路遇平台 401 时经
+    「校验→按需刷新→重签→重试一次」自动恢复；真实刷新未接入时 ``try_refresh`` 返回 False，
+    行为等同 fail-closed（不伪造刷新成功），且由状态机/超时回收/锁保证任务可重试、游标不早推。
     """
     registry = registry or CapabilityRegistry()
 
@@ -302,12 +308,15 @@ def resolve_biz_access(
     )
 
     # 8) 构造 Adapter（Local/CB 由 shop_type 元数据映射；单一实现，差异由能力矩阵驱动）。
+    #    P2.9-05：默认注入 TokenManager（401→刷新→重签→重试一次），支持注入定制（测试）。
+    tm = token_manager if token_manager is not None else TokenManager(provider)
     adapter_cls = _ADAPTER_CLASSES.get(adapter_shop_type, BaseShopeeAdapter)
     adapter = adapter_cls(
         client=client,
         credential_provider=provider,
         registry=registry,
         region=region,
+        token_manager=tm,
     )
     return StoreAccessContext(
         store=store,

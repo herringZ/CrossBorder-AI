@@ -1,21 +1,25 @@
-"""P2.8-03 同步编排 Service：配置 / 任务创建 / 执行 / 查询。
+"""P2.8-03 同步编排 Service：配置 / 任务创建 / 执行 / 查询（P2.9-05 加固）。
 
 架构（服务端任务创建，租户绑定 org/store/platform/sync_type）：
     Celery Beat → Sync Scheduler → SyncService.create_job（服务端绑定+去重）
     → Celery Task → SyncService.run_job（Worker 复验店铺归属+凭证，不只信消息 org）
-    → Shopee Adapter（能力门控）→ CatalogSyncEngine（归一化+幂等 upsert）→ DB（镜像表）
+    → Shopee Adapter（能力门控 + TokenManager 401 刷新重试）→ CatalogSyncEngine（归一化+幂等 upsert）→ DB
 
-安全不变量（fail-closed）：
-- **org 仅服务端解析**：``TenantContext`` 由认证/系统上下文产生，绝不读取客户端/消息中的 org。
-- **Worker 复验**：``run_job`` 以 DB 中的 ``job.organization_id`` 为权威，重新读取 store 并校验
-  ``store.organization_id == job.organization_id``，再经 ``resolve_biz_access`` 复验 platform 账号 /
-  店铺授权状态 / 凭证有效性 / 能力门控；**不只信任任务消息里的 org**。
-- **幂等 / 去重**：``create_job`` 对同一 (org, store, resource) 的 PENDING/RUNNING 任务去重；
-  写库按业务唯一键先查后写，重复执行不重复记录。
-- **状态机**：PENDING → RUNNING → SUCCESS/PARTIAL_SUCCESS/FAILED；可 CANCELLED（终态）。
+P2.9-05 加固点（本文件）：
+- **合法状态机**：一切状态写入经 ``sync_state``（PENDING→RUNNING→SUCCESS/PARTIAL/FAILED/CANCELLED；
+  终态不可变，非法转移 409）；幂等/重试合法。
+- **分布式互斥锁**：``sync_lock``（Redis SET NX PX / 进程内），同 (org,job) 单 worker 执行；
+  TTL 到期可恢复、按持有者 token 安全释放；获取失败即跳过（多 worker 安全）。
+- **超时回收**：PENDING/RUNNING 超阈值 -> FAILED（``reap_stale_jobs``，阈值可配、> 锁 TTL），
+  修复后不再永久阻塞后续同步。
+- **断点续传**：进度检查点写入 ``job.checkpoint``（offset/cursor/pages_done/windows_done）；
+  ``run_job(resume=True)`` 从检查点继续（配合资源级增量游标；截断/出错不早推游标）。
+- **统计字段**：``job.stats`` 含 task_id/org/store/type/status/times/total/success/failed/retry/
+  last_cursor/error/request_id；``job.reconciliation`` 为任务级对账快照。
 
-复用既有模型（sync_jobs / sync_cursors / sync_configs），不重复建表；数据镜像见 ``models.catalog``。
-真实 Shopee 联调 = NOT VERIFIED（无 Partner 凭证/未联网）。
+安全不变量（fail-closed，保持 P2.8）：
+- org 仅服务端解析；Worker 复验 store 归属 + 凭证 + 能力门控，不只信消息 org。
+- 幂等/去重；真实 Shopee = NOT VERIFIED（无凭证/未联网）。
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from sqlalchemy.orm import Session
 from app.adapters.platforms.shopee.client import ShopeeClient
 from app.adapters.platforms.shopee.exceptions import ShopeeAdapterError
 from app.adapters.platforms.shopee.registry import CapabilityRegistry
+from app.core.config import get_settings
 from app.models.catalog import CatalogInventory, CatalogOrder, CatalogProduct
 from app.models.enums import Platform, SyncJobStatus, SyncJobType, SyncResource
 from app.models.store import Store
@@ -44,10 +49,19 @@ from app.services.catalog_sync import (
     serialize_order,
     serialize_product,
 )
+from app.services.data_quality import build_reconciliation, reconciliation_from_result
 from app.services.shopee_biz_access import (
     BizStoreAccessError,
     StoreAccessContext,
     resolve_biz_access,
+)
+from app.services.sync_lock import acquire_sync_lock, release_sync_lock
+from app.services.sync_state import (
+    SyncJobStateError,
+    apply_transition,
+    can_retry,
+    can_transition,
+    is_terminal,
 )
 
 
@@ -78,6 +92,9 @@ class SyncJobNotFound(SyncError):
 # 允许直接触发的手动同步资源（SHOP 走凭证测试，不在此处理）。
 _MANUAL_RESOURCES = (SyncResource.PRODUCTS, SyncResource.ORDERS, SyncResource.INVENTORY)
 
+# 可恢复 / 可重试状态：PENDING（首次）/ FAILED（修复后重试）。
+_RETRYABLE = (SyncJobStatus.PENDING, SyncJobStatus.FAILED)
+
 
 class SyncService:
     def __init__(
@@ -94,6 +111,7 @@ class SyncService:
         self.client = client
         self.registry = registry or CapabilityRegistry()
         self.engine = engine or CatalogSyncEngine(session)
+        self.settings = get_settings()
 
     # ---------- DB 兼容（SQLite 下 BigInteger 主键不自增；MySQL 下返回 None 交给自增） ----------
     def _sqlite_next_id(self, model):
@@ -214,38 +232,58 @@ class SyncService:
         )
         return self.session.execute(stmt).scalars().first()
 
-    def _reap_stale_running(self, store_id: int, resource: SyncResource) -> None:
-        """回收卡死（worker 崩溃/被杀）的 PENDING/RUNNING 任务（Reviewer M3）。
+    def reap_stale_jobs(
+        self, *, store_id: int | None = None, resource: SyncResource | None = None
+    ) -> int:
+        """回收卡死（worker 崩溃/被杀）的 PENDING/RUNNING 任务（P2.8 M3 / P2.9-05）。
 
-        阈值 3600s（远大于单次同步 timeout）；仅动本租户本店本资源；标记 FAILED + 错误码，
-        使去重不再永久阻塞该店该资源的后续同步。修复后由下一次调度/手动触发重新入队。
+        阈值来自配置（``sync_stale_running_seconds`` / ``sync_stale_pending_seconds``），均须
+        大于锁 TTL，避免误回收仍在持锁执行的任务。仅动本租户（可选 store/resource 收窄）。
+        RUNNING 以 ``started_at``（或心跳 heartbeat_at）为准，PENDING 以 ``created_at`` 为准。
+        标记 FAILED + 错误码，使去重不再永久阻塞；修复后由下一次调度/手动触发重新入队（可重试）。
+        返回被回收的任务数。
         """
-        cutoff = _now() - timedelta(seconds=3600)
-        cond = or_(
-            and_(
-                SyncJob.status == SyncJobStatus.RUNNING,
-                SyncJob.started_at.is_not(None),
-                SyncJob.started_at < cutoff,
-            ),
-            and_(
-                SyncJob.status == SyncJobStatus.PENDING,
-                SyncJob.created_at < cutoff,
+        now = _now()
+        run_cutoff = now - timedelta(seconds=int(self.settings.sync_stale_running_seconds))
+        pend_cutoff = now - timedelta(seconds=int(self.settings.sync_stale_pending_seconds))
+        conds = [SyncJob.organization_id == self.context.organization_id]
+        if store_id is not None:
+            conds.append(SyncJob.store_id == store_id)
+        if resource is not None:
+            conds.append(SyncJob.resource == resource)
+        running_cond = and_(
+            SyncJob.status == SyncJobStatus.RUNNING,
+            or_(
+                and_(SyncJob.heartbeat_at.is_not(None), SyncJob.heartbeat_at < run_cutoff),
+                and_(SyncJob.heartbeat_at.is_(None), SyncJob.started_at.is_not(None), SyncJob.started_at < run_cutoff),
             ),
         )
-        stmt = select(SyncJob).where(
-            SyncJob.organization_id == self.context.organization_id,
-            SyncJob.store_id == store_id,
-            SyncJob.resource == resource,
-            cond,
+        pending_cond = and_(
+            SyncJob.status == SyncJobStatus.PENDING, SyncJob.created_at < pend_cutoff
         )
-        reaped = False
+        stmt = select(SyncJob).where(*conds, or_(running_cond, pending_cond))
+        reaped = 0
         for job in self.session.execute(stmt).scalars().all():
-            job.status = SyncJobStatus.FAILED
-            job.error_message = "stale_running_reaped"
-            job.finished_at = _now()
-            reaped = True
+            code = (
+                "stale_running_reaped"
+                if _enum_value(job.status) == SyncJobStatus.RUNNING.value
+                else "stale_pending_reaped"
+            )
+            try:
+                apply_transition(job, SyncJobStatus.FAILED)
+            except SyncJobStateError:
+                continue
+            job.last_error_code = code
+            job.error_message = code
+            job.finished_at = now
+            reaped += 1
         if reaped:
             self.session.flush()
+        return reaped
+
+    def _reap_stale_running(self, store_id: int, resource: SyncResource) -> None:
+        """兼容旧接口名：仅回收本店本资源的卡死任务。"""
+        self.reap_stale_jobs(store_id=store_id, resource=resource)
 
     def create_job(
         self,
@@ -273,7 +311,7 @@ class SyncService:
         if store is None:
             raise SyncConfigNotFound("店铺不存在")
 
-        # 回收卡死任务后再去重（避免 worker 崩溃导致永久无法再同步，Reviewer M3）
+        # 回收卡死任务后再去重（避免 worker 崩溃导致永久无法再同步）
         self._reap_stale_running(store_id, res)
 
         if dedup:
@@ -291,6 +329,8 @@ class SyncService:
             job_type=jt,
             status=SyncJobStatus.PENDING,
             idempotency_key=idem,
+            job_ref=f"sj_{uuid.uuid4().hex}",
+            request_id=f"req_{uuid.uuid4().hex}",
             scope=scope or {},
             requested_by_user_id=requested_by_user_id,
             attempts=0,
@@ -316,7 +356,6 @@ class SyncService:
     ) -> list[tuple[SyncJob, bool]]:
         if not resources:
             raise SyncInvalidResource("resources 不能为空")
-        # 去重资源列表并保持顺序
         seen: list[str] = []
         for r in resources:
             if r not in seen:
@@ -333,7 +372,7 @@ class SyncService:
         ]
 
     # ==================================================================
-    # 任务执行（Worker 复验 + 引擎执行 + 状态流转）
+    # 任务执行（锁 + 状态机 + 心跳 + 引擎 + 断点续传 + 对账）
     # ==================================================================
     def _get_job(self, job_id: int) -> SyncJob:
         job = self.session.get(SyncJob, job_id)
@@ -341,16 +380,88 @@ class SyncService:
             raise SyncJobNotFound("同步任务不存在")
         return job
 
-    def run_job(self, job_id: int) -> dict:
+    def _local_total(self, resource: SyncResource, store_id: int) -> int:
+        model = {
+            SyncResource.PRODUCTS: CatalogProduct,
+            SyncResource.ORDERS: CatalogOrder,
+            SyncResource.INVENTORY: CatalogInventory,
+        }.get(resource)
+        if model is None:
+            return 0
+        return int(
+            self.session.execute(
+                select(func.count()).select_from(model).where(
+                    model.organization_id == self.context.organization_id,
+                    model.store_id == store_id,
+                )
+            ).scalar()
+            or 0
+        )
+
+    def _build_stats(self, job: SyncJob, result, started: datetime, finished: datetime) -> dict:
+        """构造丰富统计字段（task_id/org/store/type/status/times/total/success/failed/retry/
+        last_cursor/error/request_id），并保留引擎明细。"""
+        status = _enum_value(job.status)
+        errors = list(getattr(result, "errors", []) or [])
+        created = int(getattr(result, "created", 0))
+        updated = int(getattr(result, "updated", 0))
+        base = dict(result.as_dict()) if hasattr(result, "as_dict") else {}
+        stats = {
+            **base,
+            "task_id": job.job_ref or job.id,
+            "job_ref": job.job_ref,
+            "organization_id": int(job.organization_id),  # 内部观测；序列化时按 L3 剔除
+            "store_id": int(job.store_id),
+            "sync_type": _enum_value(job.job_type),
+            "status": status,
+            "created_at": job.created_at.isoformat() if getattr(job, "created_at", None) else None,
+            "started_at": started.isoformat(),
+            "finished_at": finished.isoformat(),
+            "duration_ms": int((finished - started).total_seconds() * 1000),
+            "total": int(getattr(result, "fetched", 0)),
+            "success": created + updated,
+            "failed": len(errors),
+            "retry": max(0, int(job.attempts or 0) - 1),
+            "last_cursor": getattr(result, "next_cursor", None),
+            "error": "；".join(errors) if errors else None,
+            "request_id": job.request_id,
+        }
+        return stats
+
+    def run_job(self, job_id: int, *, resume: bool = False) -> dict:
         job = self.session.get(SyncJob, job_id)
         if job is None:
             raise SyncJobNotFound("同步任务不存在")
-        # 若调用方上下文与任务归属不一致（非系统角色），拒绝（防跨租户执行）
         if self.context.role != "system" and int(job.organization_id) != int(self.context.organization_id):
             raise SyncJobNotFound("同步任务不存在")
+        # 终态/进行中快速返回（不抢占锁）。
         if job.status == SyncJobStatus.CANCELLED:
             return serialize_job(job)
         if job.status == SyncJobStatus.RUNNING:
+            # 另一 worker 执行中（或极短窗口内）；直接返回现状，避免重复执行。
+            return serialize_job(job)
+        if not can_retry(job.status):
+            # 终态（SUCCESS/PARTIAL_SUCCESS）不可再执行。
+            raise SyncJobStateError(f"任务处于终态 {_enum_value(job.status)}，不可执行")
+
+        org_id = int(job.organization_id)
+        # 分布式互斥锁：同 (org, job) 单 worker；获取失败即跳过（多 worker 安全）。
+        lock_token = acquire_sync_lock(org_id, int(job.id))
+        if lock_token is None:
+            out = serialize_job(job)
+            out["locked"] = True
+            return out
+        try:
+            return self._run_job_locked(job_id, resume=resume)
+        finally:
+            release_sync_lock(org_id, int(job_id), lock_token)
+
+    def _run_job_locked(self, job_id: int, *, resume: bool) -> dict:
+        job = self.session.get(SyncJob, job_id)
+        if job is None:
+            raise SyncJobNotFound("同步任务不存在")
+        # 锁内二次确认状态（可能被并发改变）。
+        if not can_retry(job.status):
             return serialize_job(job)
 
         # --- Worker 复验：以 DB 中 job.organization_id 为权威，重新校验店铺归属 ---
@@ -365,15 +476,20 @@ class SyncService:
             role="system",
         )
 
-        job.status = SyncJobStatus.RUNNING
+        # 状态机：PENDING/FAILED -> RUNNING（合法转移；终态已在上面排除）。
+        apply_transition(job, SyncJobStatus.RUNNING)
         job.started_at = _now()
         job.finished_at = None
         job.error_message = None
+        job.last_error_code = None
+        job.heartbeat_at = _now()
         job.attempts = int(job.attempts or 0) + 1
+        if not job.request_id:
+            job.request_id = f"req_{uuid.uuid4().hex}"
         job.stats = {"resource": _enum_value(job.resource), "progress": {"pages": 0, "fetched": 0}}
         self.session.commit()
 
-        # --- 复验 platform 账号 / 店铺授权 / 凭证 / 能力门控（fail-closed）---
+        # --- 复验 platform 账号 / 店铺授权 / 凭证 / 能力门控（fail-closed；TokenManager 已注入）---
         try:
             access: StoreAccessContext = resolve_biz_access(
                 self.session, worker_ctx, job.store_id,
@@ -384,7 +500,7 @@ class SyncService:
         except TenantAccessError:
             return self._fail_job(job, "TenantAccessError", "跨租户访问被拒绝")
 
-        # --- 增量游标 ---
+        # --- 增量游标 + 断点续传检查点 ---
         since = None
         if job.job_type == SyncJobType.INCREMENTAL:
             cursor = self._get_cursor(job.store_id, job.resource)
@@ -393,72 +509,112 @@ class SyncService:
                     since = int(cursor.cursor_value)
                 except (TypeError, ValueError):
                     since = None
+        resume_info: dict | None = None
+        if resume and job.checkpoint:
+            resume_info = dict(job.checkpoint)
+            # 产品/订单可按检查点内的 last_update 覆盖 since（更精确续传点）。
+            lu = resume_info.get("last_update")
+            if lu is not None:
+                try:
+                    since = int(lu)
+                except (TypeError, ValueError):
+                    pass
 
         started = _now()
+        progress: dict = {}
+        if resume_info:
+            progress.update(resume_info)
+
+        def _on_progress(info: dict) -> None:
+            progress.update(info)
+
         try:
             result = self.engine.sync(
                 job.resource, access, store,
                 scope=job.scope or {}, since=since,
                 full=(job.job_type == SyncJobType.FULL),
+                progress_cb=_on_progress,
+                resume=resume_info,
             )
         except CatalogSyncTimeout as exc:
             self.session.rollback()
-            return self._finish_partial(job.id, reason=f"timeout:{exc}")
+            return self._finish_partial(job.id, reason=f"timeout:{exc}", checkpoint=dict(progress))
         except (ShopeeAdapterError, CatalogSyncScopeError) as exc:
             self.session.rollback()
-            return self._fail_job_by_id(job.id, type(exc).__name__, str(exc))
+            return self._fail_job_by_id(
+                job.id, type(exc).__name__, str(exc), checkpoint=dict(progress)
+            )
+        except SyncJobStateError:
+            raise
         except Exception as exc:  # noqa: BLE001 - 兜底：任何异常记为 FAILED（可追踪）
             self.session.rollback()
-            return self._fail_job_by_id(job.id, type(exc).__name__, "同步执行异常")
+            return self._fail_job_by_id(
+                job.id, type(exc).__name__, "同步执行异常", checkpoint=dict(progress)
+            )
 
-        # 成功：更新游标 + 任务状态
+        # 成功：更新游标 + 状态（状态机）+ 统计 + 对账 + 检查点
         job = self.session.get(SyncJob, job_id)
         finished = _now()
         if result.next_cursor:
             self._upsert_cursor(job.store_id, job.resource, result.next_cursor, finished)
 
         if result.errors and (result.created + result.updated) == 0:
-            job.status = SyncJobStatus.FAILED
+            target = SyncJobStatus.FAILED
         elif result.errors or result.truncated:
-            job.status = SyncJobStatus.PARTIAL_SUCCESS
+            target = SyncJobStatus.PARTIAL_SUCCESS
         else:
-            job.status = SyncJobStatus.SUCCESS
+            target = SyncJobStatus.SUCCESS
+        apply_transition(job, target)
         job.finished_at = finished
+        job.heartbeat_at = finished
         job.error_message = "；".join(result.errors) if result.errors else None
-        job.stats = {
-            **result.as_dict(),
-            "started_at": started.isoformat(),
-            "finished_at": finished.isoformat(),
-            "duration_ms": int((finished - started).total_seconds() * 1000),
-        }
+        job.last_error_code = (result.errors[0] if result.errors else None)
+        job.checkpoint = {**progress, "next_cursor": result.next_cursor}
+        local_total = self._local_total(job.resource, job.store_id)
+        job.reconciliation = reconciliation_from_result(result, local_total=local_total)
+        job.stats = self._build_stats(job, result, started, finished)
         self.session.commit()
         self.session.refresh(job)
         return serialize_job(job)
 
-    def _finish_partial(self, job_id: int, *, reason: str) -> dict:
+    def _finish_partial(self, job_id: int, *, reason: str, checkpoint: dict | None = None) -> dict:
         job = self.session.get(SyncJob, job_id)
         if job is None:
             raise SyncJobNotFound("同步任务不存在")
+        if job.status == SyncJobStatus.RUNNING:
+            apply_transition(job, SyncJobStatus.PARTIAL_SUCCESS)
         job.finished_at = _now()
-        job.status = SyncJobStatus.PARTIAL_SUCCESS
+        job.heartbeat_at = _now()
         job.error_message = reason
+        job.last_error_code = "timeout"
+        if checkpoint is not None:
+            job.checkpoint = checkpoint
         self.session.commit()
         self.session.refresh(job)
         return serialize_job(job)
 
-    def _fail_job(self, job: SyncJob, code: str, message: str) -> dict:
-        job.status = SyncJobStatus.FAILED
+    def _fail_job(self, job: SyncJob, code: str, message: str, *, checkpoint: dict | None = None) -> dict:
+        if job.status == SyncJobStatus.RUNNING:
+            apply_transition(job, SyncJobStatus.FAILED)
+        elif not is_terminal(job.status):
+            apply_transition(job, SyncJobStatus.FAILED)
         job.finished_at = _now()
+        job.heartbeat_at = _now()
+        job.last_error_code = code
         job.error_message = f"{code}: {message}" if message else code
+        if checkpoint is not None:
+            job.checkpoint = checkpoint
         self.session.commit()
         self.session.refresh(job)
         return serialize_job(job)
 
-    def _fail_job_by_id(self, job_id: int, code: str, message: str) -> dict:
+    def _fail_job_by_id(
+        self, job_id: int, code: str, message: str, *, checkpoint: dict | None = None
+    ) -> dict:
         job = self.session.get(SyncJob, job_id)
         if job is None:
             raise SyncJobNotFound("同步任务不存在")
-        return self._fail_job(job, code, message)
+        return self._fail_job(job, code, message, checkpoint=checkpoint)
 
     # --- 游标 ---
     def _get_cursor(self, store_id: int, resource: SyncResource) -> SyncCursor | None:
@@ -501,7 +657,6 @@ class SyncService:
             dedup=True,
         )
         result = self.run_job(job.id)
-        # 回写配置最近运行状态/下次时间
         cfg2 = self.session.get(SyncConfig, cfg.id)
         if cfg2 is not None:
             cfg2.last_run_at = _now()
@@ -514,7 +669,6 @@ class SyncService:
         out["deduplicated"] = dedup
         return out
 
-    # 兼容旧接口名
     def run_now(self, config_id: int) -> dict:
         return self.run_config_now(config_id)
 
@@ -530,7 +684,7 @@ class SyncService:
                 continue
             try:
                 out.append(self.run_config_now(cfg.id))
-            except (SyncError, BizStoreAccessError) as exc:
+            except (SyncError, BizStoreAccessError, SyncJobStateError) as exc:
                 out.append({"config_id": cfg.id, "status": "failed", "error": str(exc)})
         return out
 
@@ -547,13 +701,32 @@ class SyncService:
     def get_job(self, job_id: int) -> SyncJob:
         return self._get_job(job_id)
 
+    def get_job_by_ref(self, job_ref: str) -> SyncJob:
+        stmt = select(SyncJob).where(
+            SyncJob.organization_id == self.context.organization_id,
+            SyncJob.job_ref == str(job_ref),
+        )
+        job = self.session.execute(stmt).scalars().first()
+        if job is None:
+            raise SyncJobNotFound("同步任务不存在")
+        return job
+
+    def resolve_job_id(self, ref: str) -> int:
+        """对外引用解析：支持不透明 ``job_ref``（sj_...）或兼容的数值 job_id。"""
+        try:
+            return self._get_job(int(ref)).id  # 数值：走租户校验
+        except (TypeError, ValueError):
+            pass
+        job = self.get_job_by_ref(str(ref))
+        return int(job.id)
+
     def cancel_job(self, job_id: int) -> SyncJob:
         job = self._get_job(job_id)
-        if job.status in (SyncJobStatus.SUCCESS, SyncJobStatus.PARTIAL_SUCCESS,
-                          SyncJobStatus.FAILED, SyncJobStatus.CANCELLED):
+        if is_terminal(job.status):
             raise SyncError(f"任务已结束，不可取消: {_enum_value(job.status)}")
-        job.status = SyncJobStatus.CANCELLED
+        apply_transition(job, SyncJobStatus.CANCELLED)
         job.finished_at = _now()
+        job.heartbeat_at = _now()
         self.session.commit()
         self.session.refresh(job)
         return job
@@ -613,11 +786,21 @@ def serialize_config(cfg: SyncConfig) -> dict:
 
 
 def serialize_job(job: SyncJob) -> dict:
+    """任务投影（L3 最小暴露）。
+
+    - **不含**内部租户/用户主键：``organization_id`` / ``requested_by_user_id``（含 stats 内的组织 id）；
+    - 提供对外不透明引用 ``job_ref``（兼容保留数值 ``job_id`` 作为 org 作用域任务句柄，供既有 Web/MCP 契约）；
+    - 统计字段对账/检查点/心跳可供观测。
+    """
+    stats = dict(job.stats or {})
+    stats.pop("organization_id", None)
+    stats.pop("requested_by_user_id", None)
     return {
         "id": job.id,
         "job_id": job.id,
+        "job_ref": job.job_ref,
+        "request_id": job.request_id,
         "store_id": job.store_id,
-        "organization_id": job.organization_id,
         "platform": _enum_value(job.platform),
         "resource": _enum_value(job.resource),
         "job_type": _enum_value(job.job_type),
@@ -625,12 +808,15 @@ def serialize_job(job: SyncJob) -> dict:
         "status": _enum_value(job.status),
         "attempts": job.attempts,
         "idempotency_key": job.idempotency_key,
-        "requested_by_user_id": job.requested_by_user_id,
         "scope": job.scope or {},
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-        "stats": job.stats,
+        "heartbeat_at": job.heartbeat_at.isoformat() if job.heartbeat_at else None,
+        "checkpoint": job.checkpoint,
+        "reconciliation": job.reconciliation,
+        "stats": stats,
         "error": job.error_message,
+        "error_code": job.last_error_code,
     }
 
 

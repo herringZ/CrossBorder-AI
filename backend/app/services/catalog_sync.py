@@ -139,6 +139,7 @@ class CatalogSyncEngine:
         since: int | None = None,
         full: bool | None = None,
         progress_cb: Callable[[dict], None] | None = None,
+        resume: dict | None = None,
     ) -> ResourceSyncResult:
         scope = dict(scope or {})
         # 全量 vs 增量：显式 full 优先；否则「无增量游标 since」视为全量（首次/基线拉取）。
@@ -149,9 +150,9 @@ class CatalogSyncEngine:
         if timeout <= 0:
             raise CatalogSyncTimeout("同步超时（timeout_seconds<=0）")
         if resource == SyncResource.PRODUCTS:
-            self._sync_products(access, store, scope, since, deadline, result, progress_cb, is_full)
+            self._sync_products(access, store, scope, since, deadline, result, progress_cb, is_full, resume)
         elif resource == SyncResource.ORDERS:
-            self._sync_orders(access, store, scope, since, deadline, result, progress_cb, is_full)
+            self._sync_orders(access, store, scope, since, deadline, result, progress_cb, is_full, resume)
         elif resource == SyncResource.INVENTORY:
             self._sync_inventory(access, store, scope, deadline, result, progress_cb, is_full)
         else:  # pragma: no cover - 由上层校验，防御式
@@ -218,13 +219,15 @@ class CatalogSyncEngine:
         result: ResourceSyncResult,
         progress_cb: Callable[[dict], None] | None,
         is_full: bool,
+        resume: dict | None = None,
     ) -> None:
         page_size = self._page_size(scope)
         max_pages = self._max_pages(scope)
         max_items = self._max_items(scope)
         item_status = list(scope.get("item_status") or ["NORMAL"])
         update_to = _to_int(scope.get("update_time_to"))
-        offset = 0
+        # 断点续传：从检查点 offset 继续（上一次按页推进的下一偏移）。
+        offset = int(resume.get("offset", 0)) if resume else 0
         max_update = since
         pages = 0
         seen_ids: set[int] = set()
@@ -269,7 +272,15 @@ class CatalogSyncEngine:
             pages += 1
             result.pages = pages
             if progress_cb is not None:
-                progress_cb({"resource": SyncResource.PRODUCTS.value, "pages": pages, "fetched": result.fetched})
+                # 断点续传：正常整页消费后指向下一页；若本页中途被截断，则指回本页起点（重取补齐）。
+                next_offset = offset if result.truncated else offset + page_size
+                progress_cb({
+                    "resource": SyncResource.PRODUCTS.value,
+                    "pages": pages,
+                    "fetched": result.fetched,
+                    "offset": next_offset,
+                    "last_update": max_update,
+                })
             if result.truncated:
                 break
             if not page.more:
@@ -278,8 +289,9 @@ class CatalogSyncEngine:
                 result.truncated = True
                 break
             offset += page_size
-        # 安全对账（仅「全量 + 未截断」即完整枚举时才做；缺失只累加计数，达到阈值才软删除）。
-        if is_full and not result.truncated:
+        # 安全对账（仅「全量 + 未截断 + 非断点续传」即完整枚举时才做；缺失只累加计数，达到阈值才软删除）。
+        # 断点续传时本次只枚举后续分页，前段 item 不在 seen_ids 内，故跳过对账以免误增缺失计数。
+        if is_full and not result.truncated and not resume:
             self._reconcile_products_missing(store, seen_ids, scope)
         # 增量游标：仅在「完整且无错误」时推进，绝不提前推进（否则会漏数据）。
         if max_update is not None and not result.truncated and not result.errors:
@@ -445,6 +457,7 @@ class CatalogSyncEngine:
         result: ResourceSyncResult,
         progress_cb: Callable[[dict], None] | None,
         is_full: bool,
+        resume: dict | None = None,
     ) -> None:
         # 订单无「删除」概念，不做缺失对账；is_full 仅与商品/库存保持对称签名（并为未来
         # 「回看窗口基线」扩展预留）。
@@ -462,7 +475,11 @@ class CatalogSyncEngine:
             start = end
         windows = self._split_windows(start, end)
         pages = 0
-        for (win_from, win_to) in windows:
+        # 断点续传：从已完成窗口索引继续（避免重复拉取已完成时间窗）。
+        start_index = int(resume.get("windows_done", 0)) if resume else 0
+        for wi, (win_from, win_to) in enumerate(windows):
+            if wi < start_index:
+                continue
             cursor: str | None = None
             while True:
                 self._check_deadline(deadline)
@@ -496,7 +513,15 @@ class CatalogSyncEngine:
                 pages += 1
                 result.pages = pages
                 if progress_cb is not None:
-                    progress_cb({"resource": SyncResource.ORDERS.value, "pages": pages, "fetched": result.fetched})
+                    progress_cb({
+                        "resource": SyncResource.ORDERS.value,
+                        "pages": pages,
+                        "fetched": result.fetched,
+                        "windows_done": wi,          # 当前进行中的窗口索引（断点续传）
+                        "cursor": cursor,
+                        "win_from": win_from,
+                        "win_to": win_to,
+                    })
                 if result.truncated:
                     return
                 if not page.more or not page.next_cursor:
@@ -803,7 +828,7 @@ class CatalogSyncEngine:
 # ---------------------------------------------------------------------------
 def serialize_product(product: CatalogProduct, *, include_skus: bool = True) -> dict[str, Any]:
     data = {
-        "id": product.id,
+        # L3（P2.9-05）：不暴露内部主键 id；以业务键 item_id 标识。
         "store_id": product.store_id,
         "platform": product.platform.value if hasattr(product.platform, "value") else str(product.platform),
         "item_id": product.external_item_id,
@@ -832,7 +857,7 @@ def serialize_product(product: CatalogProduct, *, include_skus: bool = True) -> 
 
 def serialize_order(order: CatalogOrder, *, include_items: bool = True) -> dict[str, Any]:
     data = {
-        "id": order.id,
+        # L3（P2.9-05）：不暴露内部主键 id；以业务键 order_sn 标识。
         "store_id": order.store_id,
         "order_sn": order.external_order_sn,
         "order_status": order.order_status,
@@ -866,7 +891,7 @@ def serialize_order(order: CatalogOrder, *, include_items: bool = True) -> dict[
 
 def serialize_inventory(inv: CatalogInventory) -> dict[str, Any]:
     return {
-        "id": inv.id,
+        # L3（P2.9-05）：不暴露内部主键 id；以 (item_id, model_id) 标识。
         "store_id": inv.store_id,
         "item_id": inv.external_item_id,
         "model_id": inv.external_model_id,

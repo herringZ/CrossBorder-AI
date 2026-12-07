@@ -60,7 +60,11 @@ from app.security.identity_tokens import (
 from app.security.jwt import encode_hs256
 from app.security.membership import OrganizationNotFoundError
 from app.services.audit_service import AuditService
-from app.services.rate_limit import RateLimitedError, get_rate_limit_store
+from app.services.rate_limit import (
+    RateLimitedError,
+    get_auth_rate_limit_store,
+    get_rate_limit_store,
+)
 
 _ACTIVE = MemberStatus.ACTIVE
 _ORG_ACTIVE = OrganizationStatus.ACTIVE
@@ -303,13 +307,14 @@ class IdentityService:
         except Exception:  # noqa: BLE001
             pass
 
-    # ---- 限流（fail-closed：限流器故障即拒绝，见 P2.8）----
+    # ---- 限流（fail-closed：限流器故障即拒绝，见 P2.8/P2.9-L2）----
     def _rate_limit(self, scope: str, identifier) -> None:  # noqa: ANN001
         limit = int(self.settings.identity_rate_limit_per_window)
         window = int(self.settings.identity_rate_limit_window_seconds)
         if limit <= 0:
             return
-        store = get_rate_limit_store()
+        # L2（P2.9-05）：尊重 AUTH_RATE_LIMIT_BACKEND —— redis 时多实例共享（fail-closed 由下方 try 保证）。
+        store = get_auth_rate_limit_store()
         key = f"ratelimit:identity:{scope}:{identifier}"
         try:
             count = store.incr(key, max(1, window))

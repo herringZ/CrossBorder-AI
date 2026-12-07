@@ -94,8 +94,12 @@ def refresh(body: RefreshIn, request: Request, db: Session = Depends(get_db)) ->
 
 
 @router.post("/logout")
-def logout(body: LogoutIn, db: Session = Depends(get_db)) -> dict:
-    return AuthService(db).logout(refresh_token=body.refresh_token)
+def logout(body: LogoutIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    # L4（P2.9-05）：传入 Authorization 头，使当前访问令牌 jti 立即失效（撤销到其 exp）。
+    return AuthService(db).logout(
+        refresh_token=body.refresh_token,
+        authorization=request.headers.get("authorization"),
+    )
 
 
 @router.get("/me")

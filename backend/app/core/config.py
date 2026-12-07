@@ -134,6 +134,23 @@ class Settings(BaseSettings):
     identity_rate_limit_per_window: int = 30
     identity_rate_limit_window_seconds: int = 60
 
+    # --- P2.9-05 同步引擎加固（状态机 / 分布式锁 / 超时回收 / 断点续传）---
+    # 多 worker 互斥锁后端：memory（进程内，默认）| redis（多实例共享 SET NX PX）。
+    sync_lock_backend: str = "memory"
+    # 锁 TTL（秒）：须大于单次同步 wall-clock timeout(默认 540)，进程崩溃后到期可被重新获取。
+    sync_lock_ttl_seconds: int = 600
+    # PENDING/RUNNING 超时回收阈值（秒）：均须 > 锁 TTL，避免误回收仍在持锁执行的任务。
+    sync_stale_running_seconds: int = 3600
+    sync_stale_pending_seconds: int = 3600
+    # 心跳间隔（秒）：执行中周期刷新 heartbeat_at，供长时间任务存活观测。
+    sync_heartbeat_interval_seconds: int = 30
+
+    # --- P2.9-05 L4 登出令牌策略（jti 撤销黑名单）---
+    # 访问令牌撤销存储后端：memory（进程内，默认）| redis（多实例共享，TTL=令牌剩余寿命）。
+    token_revocation_backend: str = "memory"
+    # 登出时是否立即撤销当前访问令牌（jti 黑名单，直到其 exp）；改密/重置仍经 auth_epoch 全量失效。
+    web_logout_revoke_access_token: bool = True
+
     # --- P2.8-01 Web 身份生产化（注册/登录/组织/成员/设备）---
     # Web 用户访问令牌受众（与 AUTH_JWT_AUDIENCE 允许列表需一致，见 accepted_audiences）。
     web_token_aud: str = "web"

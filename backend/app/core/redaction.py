@@ -50,6 +50,9 @@ def known_secret_values(settings: Settings | None = None) -> list[str]:
         "auth_jwt_secret",
         "pairing_code_pepper",
         "device_credential_pepper",
+        # P2.9-05 L1：新增 Secret 纳入脱敏白名单（身份令牌 pepper / Shopee 平台应用 key）。
+        "auth_token_pepper",
+        "shopee_partner_key",
     ):
         value = getattr(settings, field, None)
         if value:

@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.security.auth import decode_token_identity, extract_bearer_token
 from app.security.errors import AuthenticationError
+from app.security.token_revocation import is_token_revoked
 
 
 class AuthMiddleware:
@@ -39,6 +40,11 @@ class AuthMiddleware:
             identity = decode_token_identity(token)
         except AuthenticationError as exc:
             await self._reject(send, 401, str(exc))
+            return
+
+        # L4（P2.9-05）：登出即时失效 —— jti 命中撤销黑名单则拒绝（无状态 JWT 的补充）。
+        if is_token_revoked(identity.jti):
+            await self._reject(send, 401, "token 已失效（已登出/撤销）")
             return
 
         state["token_identity"] = identity
