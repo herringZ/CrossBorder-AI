@@ -293,3 +293,27 @@ desktop/package.json      SHA256=E74BFEE374111446781BAEB634083BC0F6D54C2BFF630DC
 - 执行 `pwsh -File mcp\e2e\rollback_e2e.ps1 -Force`：删除隔离 profile `p1e2e` 并停止本地 MCP server；脚本内对 `desktop/web/headless` 做保护性拒绝。
 - 验证：回滚后 `Test-Path %USERPROFILE%\.dsh\profiles\desktop` 应为 True 且 desktop 文件哈希不变。
 - 源文件（`mcp/`、`dsh/mcp-bundle-example/`、本文件）不受回滚影响。
+
+---
+
+## 11. Shopee Adapter 能力契约（P2.6-004，仅契约 · 不新增工具）
+
+> 状态：**契约说明，Mock 实现，真实 Shopee = NOT VERIFIED**。本节仅登记 Adapter 能力如何
+> **映射为未来 MCP 工具契约**，本批**不新增/不暴露任何 MCP 工具**，也不改 `mcp/server/`。
+
+### 11.1 能力 → 工具契约（对齐 ADR-0004 / 能力驱动）
+
+| Capability | 规划工具名（未来） | 入参（契约） | 出参 | 状态 |
+|---|---|---|---|---|
+| `product.read` | `shopee_product_list` / `shopee_product_get` | `offset,page_size(≤100),item_status[],item_ids[]` | `PageResult[ProductSummary]` / `ProductDetail[]` | Mock；真实 NOT VERIFIED |
+| `order.read` | `shopee_order_list` / `shopee_order_get` | `time_range_field,time_from,time_to(≤15天),page_size,cursor` | `PageResult[OrderSummary]` / `OrderDetail[]`（**PII 默认脱敏**） | Mock；真实 NOT VERIFIED |
+| `inventory.read` | `shopee_inventory_get` / `shopee_inventory_by_sku` | `item_id,model_id?` / `sku` | `InventoryDTO`（保留原始 id/status） | Mock；真实 NOT VERIFIED |
+| `product.write` / `inventory.write` | —（不暴露） | — | — | **DISABLED（fail-closed）** |
+
+### 11.2 不变量（MCP 侧必须遵守）
+
+- 工具**不得**返回 token/secret 明文；Adapter 只持 `AccessTokenRef`，明文不进 MCP 响应（Brief 约束 4）。
+- `UNVERIFIED`/`DISABLED` 能力调用一律 **fail-closed**（`CapabilityNotSupportedError`），不静默降级。
+- 订单买家 PII 默认脱敏；未脱敏需审批（`CapabilityRequiresApprovalError`），MCP 不提供绕过。
+- 跨租户/权限由服务端 `TenantContext` 强制，MCP 不信任客户端租户标识（Brief 约束 7）。
+- 所有结果标注 `mock:true`/MOCK；**Mock 通过 ≠ 真实平台成功**。

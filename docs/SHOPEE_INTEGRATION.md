@@ -929,3 +929,49 @@ $ backend\.venv\Scripts\python.exe -m pytest platform\crossborder_oauth\tests -q
 ---
 
 _（第四部分 P1-006 OAuth 安全加固完；实现见 platform/crossborder_oauth/，26 条单测真实通过，无真实授权仅 Mock。）_
+
+---
+
+# 第五部分 · P2.6-004 能力驱动 Shopee Adapter（Mock 实现）
+
+## 46. 概述、实现位置与状态
+
+- **状态：Implemented (Mock)。真实 Shopee = NOT VERIFIED**（无 Partner Key / 未做 Sandbox / 未联调）。
+- 实现位置：`backend/app/adapters/platforms/shopee/**`（能力驱动，业务层零 shop_type 分支）。
+- 依据：[ADR-0004](ADR/0004-capability-driven-shopee-adapter.md)、[`SHOPEE_TW_ADAPTER_CONTRACT.md`](SHOPEE_TW_ADAPTER_CONTRACT.md)。
+
+## 47. 能力驱动 Adapter 落地
+
+- **Capability Registry**（`registry.py`）：元数据字段 `capability/shop_types/regions/required_scopes/
+  required_credentials/verification_status/enabled/unsupported_reason/requires_approval/official_url`；
+  `resolve()` 纯函数，**UNVERIFIED/DISABLED fail-closed**；Local 不推断 CB（元数据逐项判定）。
+- **统一 Credential Provider**（`auth.py`）：作用域区分 **平台应用 partner_key / 组织 tenant /
+  店铺 access_token**；支持 `validate/invalidate/refresh`；Adapter 只持 `AccessTokenRef`（不透明），
+  明文仅内部解引用用于签名，**不进 DTO/日志/响应**（Brief 约束 4）。
+- **单一 Adapter 接口**（`adapters/base.py`）：`list_products/get_product/list_product_variations`、
+  `list_orders/get_order/list_order_items`、`get_inventory/list_inventory/get_stock_by_sku`；
+  `LocalShopAdapter`/`CrossBorderShopAdapter` 仅声明 shop_type，**不复制两套实现**。
+
+## 48. 接口约束（实现口径）
+
+- **商品**：分页 `PageResult`（offset/page_size≤100）；错误映射；限流异常 + 退避重试。
+- **订单**：时间范围 **≤15 天**（本地前置校验）；**买家 PII 默认脱敏**（`***MASKED***`）；
+  `get_order(include_pii=True)` 需 `pii_approved`，否则 `CapabilityRequiresApprovalError`。
+- **库存**：统一 `InventoryDTO`，**保留平台原始 item_id/model_id/status**。
+- **写能力**：`product.write`/`inventory.write` 保持 **DISABLED**（本批不实现真实写入）。
+
+## 49. Mock Client 与测试
+
+- `mock.MockShopeeClient` 覆盖：签名、请求参数、分页、业务错误、Token 失效、限流、网络超时、
+  重试、不支持能力、Local/CB 差异、凭证缺失、Secret 泄露检测。
+- 单测：`backend/tests/test_shopee_adapter.py`。**Mock 通过 ≠ 真实联调通过**。
+
+## 50. 未验证事项（P2.6-004）
+
+1. **真实 Shopee 全部 NOT VERIFIED**：无 Partner Key / 无店铺授权 / 未做 Sandbox / 未联调。
+2. 限流 QPS、错误码明细、TW 站点逐接口全量可用性：官方未明示，UNVERIFIED。
+3. 真实 HTTP 客户端（发网络请求）未实现；Mock 客户端可替换接口已就绪。
+4. `logistics.read` 能力元数据已声明，对应方法本批未实现（后续批次）。
+5. **本地验证阻塞**：本机 workspace 文件夹的 Windows 权限异常导致所有 shell 命令（含 `pytest`）
+   在执行前即被沙箱拒绝（`SetNamedSecurityInfoW … grantWrite`），**未能运行 `python -m pytest`**，
+   因此“全量 pytest 通过”**未取得执行证据**（不得记为通过）。需在权限修复的环境重跑验证。

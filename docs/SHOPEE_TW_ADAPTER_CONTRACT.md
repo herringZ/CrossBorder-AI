@@ -8,7 +8,9 @@
 
 - **覆盖**：Local Shop（本地店）与 Cross Border Shop（跨境店）；`shop_id` / `merchant_id`；`shop_type`；`region`；`capabilities`；OAuth 授权上下文；商品/订单/库存（含物流、Push）接口契约（抽象方法签名 + 入参/出参 + 错误模型）。
 - **非目标（明确不做）**：不写业务实现；不接真实 Partner Key；不做 Sandbox 联调；不定义官方未给出的字段/权限/能力。
-- **设计状态**：`DESIGN ONLY / NOT INTEGRATED`。对应 ADR：[ADR-0004](ADR/0004-capability-driven-shopee-adapter.md)（能力驱动 Adapter）。
+- **设计状态**：`DESIGN ONLY / NOT INTEGRATED`（P2.5-005 设计）；**P2.6-004 已实现 Mock**
+  （`backend/app/adapters/platforms/shopee/**`，见 §13）；**真实 Shopee = NOT VERIFIED**。
+  对应 ADR：[ADR-0004](ADR/0004-capability-driven-shopee-adapter.md)（能力驱动 Adapter）。
 - **依据的可信度分层**：官方文档已核实（Path/Method/参数/响应结构）；**真实调用 = UNVERIFIED**（无授权）。限流（`rate_limit` 为 `[0,0,0]`/空）与 TW 站点逐接口全量可用性 = **UNVERIFIED**。
 
 ---
@@ -370,3 +372,45 @@ classDiagram
 ---
 
 _（P2.5-005 完：Adapter 领域模型 + 能力矩阵（19 API + 2 派生）+ 抽象接口契约 + 错误模型 + Local/CB 差异 + ADR；**仅设计、未实现、未接真实 Key、未做 Sandbox、未联调**；无官方依据项均标 UNVERIFIED，未虚构。）_
+
+---
+
+## 13. P2.6-004 实现记录（Mock，能力驱动）
+
+> 实现位置：`backend/app/adapters/platforms/shopee/**`。**真实 Shopee = NOT VERIFIED（Mock）**。
+
+### 13.1 目录落地
+```
+client.py        # ShopeeClient 抽象 + RawResponse + map_error + resilient_call(重试)
+auth.py          # ShopeeCredentialProvider（平台应用/组织/店铺作用域 + validate/invalidate/refresh）
+signer.py        # Shop API v2 HMAC-SHA256 签名（Shop/Merchant/Public）
+capabilities.py  # CapabilitySet（require / require_pii 门控，fail-closed）
+registry.py      # CapabilityRegistry（元数据驱动；resolve 纯函数，UNVERIFIED/DISABLED fail-closed）
+models.py        # ShopIdentity/AccessTokenRef/ShopAuthorizationContext/Capability/PageResult
+exceptions.py    # 契约 §7 错误模型（无明文）
+adapters/base.py             # BaseShopeeAdapter（单一实现；product/order/inventory 只读）
+adapters/local_shop.py       # LocalShopAdapter（仅声明 shop_type）
+adapters/cross_border_shop.py# CrossBorderShopAdapter（仅声明 shop_type）
+services/{product,order,inventory}.py  # 业务层封装（依赖抽象接口，无 shop_type 分支）
+mock/client.py / mock/__init__.py      # MockShopeeClient（全场景）
+dto/{__init__,common,product,order,inventory}.py
+```
+
+### 13.2 能力矩阵（实现口径）
+| Capability | 实现状态 | verification_status | enabled |
+|---|---|---|---|
+| `product.read` | Mock 只读（list/get/variations） | DOCUMENTED | True |
+| `order.read` | Mock 只读（list/get/items；时间窗≤15 天；PII 默认脱敏） | DOCUMENTED | True |
+| `inventory.read` | Mock 只读（get/list/by_sku；保留原始 id/status） | DOCUMENTED | True |
+| `logistics.read` | 元数据声明（本批未实现方法） | DOCUMENTED | True |
+| `product.write` | **DISABLED** | DISABLED | False |
+| `inventory.write` | **DISABLED** | DISABLED | False |
+
+> 说明：`DOCUMENTED` = 官方文档核实字段/路径；**真实调用 UNVERIFIED（Mock）**。
+> `ORDER_READ` 基础脱敏读照常授予；**未脱敏 PII** 需审批（`CapabilityRequiresApprovalError`）。
+
+### 13.3 关键不变量
+- Adapter 只持 `AccessTokenRef`，明文 Secret 仅内部签名使用，不进 DTO/日志/响应。
+- 能力按元数据逐项 fail-closed；Local 实现不推断 CB 支持（差异配置化，不复制实现）。
+- 时间范围 ≤15 天、page_size≤100 本地前置校验；错误映射/限流退避/重试。
+- Mock 通过 ≠ 真实联调通过：所有结果标 `mock:true`/MOCK。

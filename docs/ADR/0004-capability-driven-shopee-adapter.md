@@ -1,8 +1,8 @@
 # ADR-0004：采用「能力驱动（Capability-driven）」的 Shopee Adapter
 
-- 状态：已提出（Proposed）→ 待 Tech Lead/CTO 统一后接受
-- 日期：2026-12-06
-- 关联任务：P2.5-005（Shopee Adapter 契约设计）
+- 状态：已接受（Accepted）· **Implemented (Mock)** —— P2.6-004 已实现能力驱动 Shopee Adapter（商品/订单/库存只读，Mock 可运行）；**真实 Shopee = NOT VERIFIED**（无凭证、未联调）
+- 日期：2026-12-06（提议）/ 2026-12-07（实现·Mock）
+- 关联任务：P2.5-005（契约设计）、P2.6-004（实现·Mock）
 - 关联文档：[`docs/SHOPEE_TW_ADAPTER_CONTRACT.md`](../SHOPEE_TW_ADAPTER_CONTRACT.md)
 
 ## 一、背景（Context）
@@ -50,6 +50,26 @@ Shopee 首期面向台湾站（TW），需同时支持 **Local Shop（本地店�
 - [`docs/SHOPEE_INTEGRATION.md`](../SHOPEE_INTEGRATION.md) §8/§9/§25
 - [`platform/crossborder_oauth/`](../../platform/crossborder_oauth/)（OAuth 安全层 / TokenVault）
 
+## 六、实现状态（P2.6-004，Mock）
+
+实现位置：`backend/app/adapters/platforms/shopee/**`。落地要点：
+
+- **能力注册表**：`registry.CapabilityRegistry`，元数据字段 `capability/shop_types/regions/
+  required_scopes/required_credentials/verification_status/enabled/unsupported_reason/
+  requires_approval/official_url`；`resolve()` 为纯函数，**UNVERIFIED/DISABLED fail-closed**，
+  按元数据逐项判定（Local 不推断 CB）。
+- **统一凭证 Provider**：`auth.ShopeeCredentialProvider`（作用域区分平台应用 partner_key /
+  组织 tenant / 店铺 access_token），支持 `validate/invalidate/refresh`；Adapter 只持
+  `AccessTokenRef`（不透明引用），明文仅内部解引用用于签名，**不进 DTO/日志/响应**。
+- **单一 Adapter 接口**：`adapters.base.BaseShopeeAdapter` 实现 product/order/inventory 只读；
+  `LocalShopAdapter` / `CrossBorderShopAdapter` 仅声明 shop_type，**不复制两套业务实现**。
+- **PII 默认脱敏**：订单买家地址默认 `***MASKED***`；`get_order(include_pii=True)` 需
+  `pii_approved`，否则 `CapabilityRequiresApprovalError`（fail-closed）。
+- **Mock Client**：`mock.MockShopeeClient` 覆盖签名/分页/业务错误/Token 失效/限流/超时/重试/
+  不支持能力/Local-CB 差异/凭证缺失；**Mock 通过 ≠ 真实联调通过**。
+
+**状态：Implemented (Mock)。真实 Shopee = NOT VERIFIED（无 Partner Key / 未联调 / 未做 Sandbox）。**
+
 ---
 
-_（ADR-0004 提议稿；本任务仅设计，不含实现/未接真实 Key/未做 Sandbox/未联调。）_
+_（ADR-0004：设计定稿 → P2.6-004 实现为能力驱动 Adapter（Mock）。真实平台对接仍 NOT VERIFIED。）_
