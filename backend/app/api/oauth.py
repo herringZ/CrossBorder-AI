@@ -1,0 +1,299 @@
+"""OAuth HTTP 路由（P2.6-002-04，Platform）。
+
+将既有 `platform/crossborder_oauth/**` 安全能力接入 FastAPI：
+- ``GET /api/v1/oauth/authorize``：生成一次性 state（绑定 user+org，**只存 Hash**），返回
+  ``{authorize_url, state}``——**不返回任何 Token**。
+- ``GET /api/v1/oauth/callback``：校验 state（一次性/未过期/绑定一致）→ Mock code exchange
+  → 用 P2.6-002-03 ``PlatformCredentialService`` **加密保存 Token** → 绑定/更新 Store →
+  返回 ``{store_id, status}``。
+- ``GET /api/v1/oauth/status``：授权过程状态。
+
+安全/合规（对应契约 §0/§4/§7）：
+- 回调域名白名单校验；state/code 防重放（复用 crossborder_oauth）。
+- 任何响应/日志**不含明文 Token/Secret**；错误信息不泄露内部细节。
+- **真实 Shopee OAuth = NOT VERIFIED**：code exchange 使用 ``MockShopeeTokenExchanger``（不联网、
+  不伪造真实返回）；响应带 ``"mock": true`` 明示。
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.models.enums import (
+    AccountStatus,
+    AccountType,
+    OAuthStateStatus,
+    Platform,
+    ShopType,
+    StoreStatus,
+)
+from app.models.oauth import OAuthState
+from app.models.platform import PlatformAccount
+from app.models.store import Store
+from app.security.deps import get_tenant_context
+from app.security.tenant import TenantContext
+from app.services.platform_credential_service import PlatformCredentialService
+
+# --- 复用 platform/crossborder_oauth（把 platform/ 目录加入 sys.path，import 包名 crossborder_oauth）---
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_PLATFORM_DIR = _REPO_ROOT / "platform"
+if _PLATFORM_DIR.is_dir() and str(_PLATFORM_DIR) not in sys.path:
+    sys.path.insert(0, str(_PLATFORM_DIR))
+
+from crossborder_oauth.code_store import InMemoryCodeConsumptionStore, hash_code  # noqa: E402
+from crossborder_oauth.config import OAuthSecurityConfig  # noqa: E402
+from crossborder_oauth.errors import (  # noqa: E402
+    CodeReplayError,
+    InvalidStateError,
+    RedirectUriError,
+    StateConsumedError,
+    StateExpiredError,
+    TokenExchangeError,
+)
+from crossborder_oauth.exchange import MockShopeeTokenExchanger  # noqa: E402
+from crossborder_oauth.redirect import validate_redirect_uri  # noqa: E402
+from crossborder_oauth.state import OAuthStateService, build_authorize_url, hash_state  # noqa: E402
+
+router = APIRouter(prefix="/api/v1/oauth", tags=["oauth"])
+
+# 进程级 code 一次性存储（单实例/测试）；生产多实例应换 RedisCodeConsumptionStore（未联调）。
+_CODE_STORE = InMemoryCodeConsumptionStore()
+
+
+def _config() -> OAuthSecurityConfig:
+    return OAuthSecurityConfig.from_env()
+
+
+def _binding(ctx: TenantContext) -> str:
+    """state 绑定的会话标识：绑定 user + org（服务端派生，非客户端传入）。"""
+    return f"user:{ctx.user_id}:org:{ctx.organization_id}"
+
+
+def _default_redirect_uri() -> str | None:
+    return os.environ.get("PLATFORM_OAUTH_REDIRECT_URI") or None
+
+
+def _err(status: int, code: str, detail: str) -> JSONResponse:
+    # 统一错误结构；detail 不含敏感信息/内部细节
+    return JSONResponse(status_code=status, content={"detail": detail, "code": code})
+
+
+def _resolve_shop_profile(shop_id: str) -> tuple[ShopType, str | None]:
+    """解析店铺经营形态/merchant_id。
+
+    真实实现应调用官方 ``v2.shop.get_shop_info``（is_cb/region/merchant_id）——**当前无授权，
+    NOT VERIFIED**；此处 Mock 一律返回 UNKNOWN / None（契约：取不到则 UNKNOWN，禁止猜测）。
+    """
+    return ShopType.UNKNOWN, None
+
+
+def _get_or_create_store(db: Session, ctx: TenantContext, shop_id: str) -> Store:
+    store = db.execute(
+        select(Store).where(
+            Store.organization_id == ctx.organization_id,
+            Store.platform == Platform.SHOPEE,
+            Store.external_store_id == shop_id,
+        )
+    ).scalar_one_or_none()
+    if store is None:
+        store = Store(
+            organization_id=ctx.organization_id,
+            platform=Platform.SHOPEE,
+            name=f"Shopee {shop_id}",
+            external_store_id=shop_id,
+            status=StoreStatus.UNAUTHORIZED,
+        )
+        db.add(store)
+        db.flush()
+    return store
+
+
+def _get_or_create_account(db: Session, ctx: TenantContext, store: Store, shop_id: str) -> PlatformAccount:
+    account = db.execute(
+        select(PlatformAccount).where(
+            PlatformAccount.organization_id == ctx.organization_id,
+            PlatformAccount.platform == Platform.SHOPEE,
+            PlatformAccount.external_account_id == shop_id,
+        )
+    ).scalar_one_or_none()
+    if account is None:
+        account = PlatformAccount(
+            organization_id=ctx.organization_id,
+            store_id=store.id,
+            platform=Platform.SHOPEE,
+            account_type=AccountType.SHOP,
+            external_account_id=shop_id,
+            status=AccountStatus.CONNECTED,
+        )
+        db.add(account)
+        db.flush()
+    elif account.store_id is None:
+        account.store_id = store.id
+    return account
+
+
+def _mark_store_authorized(
+    db: Session, ctx: TenantContext, store: Store, shop_type: ShopType, merchant_id: str | None
+) -> Store:
+    from app.services.store_authorization_service import StoreAuthorizationService as _SAS
+
+    svc = _SAS(db, ctx)
+    current = store.status.value if hasattr(store.status, "value") else str(store.status)
+    if current != StoreStatus.AUTHORIZED.value:
+        if current != StoreStatus.AUTHORIZING.value:
+            svc.begin_authorization(store.id)  # -> AUTHORIZING
+        svc.mark_authorized(store.id, merchant_id=merchant_id, shop_type=shop_type)
+    else:
+        # 已授权：仅按解析结果回填，不重复非法流转
+        if merchant_id is not None:
+            store.merchant_id = merchant_id
+        store.shop_type = shop_type
+        db.flush()
+    return store
+
+
+@router.get("/authorize")
+def authorize(
+    redirect_uri: str | None = None,
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    """生成一次性 state，返回授权链接与 state（不含任何 Token）。"""
+    config = _config()
+    redirect = redirect_uri or _default_redirect_uri()
+    if not redirect:
+        return _err(400, "missing_redirect_uri", "缺少回调地址或未配置默认回调")
+
+    settings = get_settings()
+    partner_id_raw = settings.shopee_partner_id
+    if not partner_id_raw:
+        return _err(400, "config_missing", "平台 Partner ID 未配置")
+    try:
+        partner_id = int(partner_id_raw)
+    except (TypeError, ValueError):
+        return _err(400, "config_invalid", "平台 Partner ID 配置非法")
+
+    service = OAuthStateService(config)
+    try:
+        raw_state, _record = service.create(db, ctx, redirect, _binding(ctx))
+    except RedirectUriError:
+        return _err(400, "invalid_redirect_uri", "回调地址不在白名单")
+    except InvalidStateError:
+        return _err(400, "invalid_request", "无法创建授权状态")
+
+    authorize_url = build_authorize_url(
+        partner_id=partner_id,
+        auth_type="seller",
+        redirect_uri=redirect,
+        raw_state=raw_state,
+        base_url=os.environ.get("PLATFORM_OAUTH_AUTHORIZE_BASE", "https://open.shopee.com/auth"),
+    )
+    return {"authorize_url": authorize_url, "state": raw_state}
+
+
+@router.get("/callback")
+def callback(
+    code: str,
+    state: str,
+    shop_id: str | None = None,
+    redirect_uri: str | None = None,
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    """OAuth 回调：校验 state → Mock 兑换 → 加密保存 Token → 绑定/更新 Store。"""
+    config = _config()
+
+    # 回调域名白名单（若显式提供 redirect_uri 则校验；授权时已校验绑定的 redirect）
+    if redirect_uri is not None:
+        try:
+            validate_redirect_uri(redirect_uri, config)
+        except RedirectUriError:
+            return _err(400, "invalid_redirect_uri", "回调地址不在白名单")
+
+    service = OAuthStateService(config)
+    try:
+        record = service.consume(
+            db, ctx, state, _binding(ctx),
+            callback_redirect_uri=redirect_uri,
+        )
+    except InvalidStateError:
+        return _err(400, "invalid_state", "state 非法或与会话不匹配")
+    except StateExpiredError:
+        return _err(400, "state_expired", "state 已过期")
+    except StateConsumedError:
+        return _err(409, "state_replayed", "state 已被使用（疑似重放）")
+    except RedirectUriError:
+        return _err(400, "invalid_redirect_uri", "回调地址与授权绑定不一致")
+
+    # code 一次性（防重放）
+    if not _CODE_STORE.try_consume(hash_code(code)):
+        return _err(409, "code_replayed", "authorization code 已被使用")
+
+    # Mock 兑换（NOT VERIFIED，不联网、不伪造真实返回）
+    exchanger = MockShopeeTokenExchanger()
+    try:
+        pair = exchanger.exchange_code(code, redirect_uri or record.redirect_uri or "")
+    except TokenExchangeError as exc:  # 下游错误 -> 502，不泄露细节
+        return _err(502, "exchange_failed", f"code 兑换失败: {type(exc).__name__}")
+
+    resolved_shop_id = shop_id or pair.external_account_id
+    if not resolved_shop_id:
+        return _err(400, "missing_shop_id", "无法确定 shop_id")
+
+    shop_type, merchant_id = _resolve_shop_profile(str(resolved_shop_id))
+
+    try:
+        store = _get_or_create_store(db, ctx, str(resolved_shop_id))
+        account = _get_or_create_account(db, ctx, store, str(resolved_shop_id))
+        # 加密保存 Token（P2.6-002-03 service；库内密文，DTO/响应无明文）
+        PlatformCredentialService(db, ctx).save_tokens(
+            account.id,
+            access_token=pair.access_token,
+            refresh_token=pair.refresh_token,
+            access_expires_in=pair.access_expires_in,
+            refresh_expires_in=pair.refresh_expires_in,
+        )
+        _mark_store_authorized(db, ctx, store, shop_type, merchant_id)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - 统一 502，避免泄露内部细节
+        db.rollback()
+        return _err(502, "persist_failed", f"保存授权结果失败: {type(exc).__name__}")
+
+    return {
+        "store_id": store.id,
+        "status": store.status.value if hasattr(store.status, "value") else str(store.status),
+        "mock": True,  # 明示 Mock，非真联调
+    }
+
+
+@router.get("/status")
+def oauth_status(
+    state: str,
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    """查询授权过程状态（仅返回状态，不含敏感信息）。"""
+    config = _config()
+    h = hash_state(state, _binding(ctx), config.state_secret)
+    record = db.execute(
+        select(OAuthState).where(
+            OAuthState.organization_id == ctx.organization_id,
+            OAuthState.state_token_hash == h,
+        )
+    ).scalar_one_or_none()
+    if record is None:
+        return _err(404, "state_not_found", "state 不存在")
+    status = record.status.value if hasattr(record.status, "value") else str(record.status)
+    return {
+        "state_status": status,
+        "authorized": status == OAuthStateStatus.CONSUMED.value,
+        "expires_at": record.expires_at.isoformat() if record.expires_at else None,
+    }

@@ -12,6 +12,8 @@ from app.api.approvals import router as approvals_router
 from app.api.authz import router as authz_router
 from app.api.exception_handlers import register_exception_handlers
 from app.api.health import router as health_router
+from app.api.oauth import router as oauth_router
+from app.api.store_lifecycle import router as store_lifecycle_router
 from app.api.stores import router as stores_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -46,7 +48,9 @@ app.add_middleware(AuthMiddleware)
 app.include_router(health_router)
 app.include_router(authz_router)
 app.include_router(stores_router)
+app.include_router(store_lifecycle_router)
 app.include_router(approvals_router)
+app.include_router(oauth_router)
 
 
 @app.get("/", tags=["meta"])
