@@ -442,6 +442,9 @@ DSH Agent
 > 复用 `dsh/mcp-bundle-example/`（配置型 bundle，插入 `@deepseek-ai/dsh-mcp-client`）。
 > DSH 只连 MCP Server（`MCP_TOKEN`）；`BIZ_API_*` 是 **MCP Server 自身**访问后端所用的服务端配置。
 > 以下演示依赖后端 Mock 平台客户端与种子数据：**MOCK / NOT VERIFIED（真实 Shopee）**。
+>
+> ⚠️ **P2.7-001 起本节 (a)(d) 的 `MCP_TOKEN`/`BIZ_API_TOKEN` 说明已过时**：正式路径为**设备凭证→用户 JWT**，
+> 见 **§14**（配对/`CROSSBORDER_DEVICE_CREDENTIAL`/健康检查）与 **§15**（端到端集成/多组织/无权限）。
 
 **(a) 启动 MCP Server（终端 A）**
 ```powershell
@@ -494,6 +497,7 @@ mcp__demo__get_inventory  { "store_id": 101, "item_id": 1 }
 | MCP→真实后端 REST→Service→Mock Adapter（设备凭证身份） | `mcp\verify_biz_live.ps1` | **16/16 PASS**（列表/详情/PII 脱敏/404/跨租户 403/无 secret 泄露/追踪） |
 | 身份解析器（缓存/刷新/fail-closed） | `tests/verify_identity_resolver.py` | **10/10 PASS**（缓存命中/提前刷新/无效/撤销/缺凭证/不可达） |
 | **P2.7 多租户隔离（真实后端 + 真实 MCP，多设备）** | `mcp\verify_identity_live.ps1` | **19/19 PASS**（A/B 各见各 org、org 参数无效、跨租户 403、org_required、撤销/无效拒绝、无泄露） |
+| **TASK-06 用户级身份端到端（多组织/无权限正确拒绝）** | `mcp\verify_integration.ps1` | **23/23 PASS**（A/B/C 各见各 org、禁用成员→403、空 scope→403 capability_not_supported、org_required、6 工具、PII 脱敏、mock 区分、无泄露） |
 
 > `verify_biz_live.py` / `verify_identity_live.py` 起真实后端（backend venv，种子 SQLite + MockShopeeClient +
 > 身份端点）与真实 MCP Server（mcp venv），用 MCP Python SDK 通过 Streamable HTTP 驱动。
@@ -559,10 +563,69 @@ tools/call 请求头 Authorization: Bearer <device_credential>
 | 业务工具契约（Fake 身份端点 + Fake 业务 API；redaction/fail-closed/无 org） | `tests/verify_biz_tools.py` | **23/23 PASS** |
 | 真实 P2.6-006 集成（设备凭证） | `mcp\verify_biz_live.ps1` | **16/16 PASS** |
 | **真实 P2.7 多租户隔离（多设备）** | `mcp\verify_identity_live.ps1` | **19/19 PASS** |
+| **TASK-06 端到端集成（多组织/无权限/成员实时校验）** | `mcp\verify_integration.ps1` | **23/23 PASS** |
 | 协议 + system_ping + DSH 同款 SDK | `mcp\verify.ps1` | **9/9 + 4/4 PASS** |
 
 > `verify_identity_live.py` 用两个用户（不同 org）各自设备凭证连接：A 只见 org A 店铺(101)、B 只见 org B 店铺(201)；
 > 传 `org/organization_id` 参数不改身份；cred-A 访问 org B 的 store → **403**；多组织无活动组织 → **org_required**；
 > 撤销设备 → **device_revoked**；无效凭证 → 拒绝；无 Authorization → **401**；输出无 `organization_id`/无设备凭证/JWT。
 > **真实 Shopee / MySQL8 / Redis = NOT VERIFIED**（SQLite + Mock 平台客户端）。
+
+---
+
+## 15. TASK-06 用户级身份端到端集成（MCP ↔ DSH ↔ Backend）
+
+> 状态：**已在真实后端（含 SEC-1 成员实时校验 + L1 能力门控）+ 真实 MCP Server 上端到端验证**（`mcp/verify_integration.ps1` → `tests/verify_identity_integration.py`，**23/23 PASS**）。
+> 真实 Shopee / MySQL8 / Redis = NOT VERIFIED（SQLite + Mock 平台客户端，非伪造）。
+
+### 15.1 端到端身份链路（Agent 不可控身份/租户）
+
+```
+DSH Agent (LLM)
+  └─ tools/call  {store_id ...}                 # 无 org / user_id / device_id 入参
+       │  (MCP Streamable HTTP, Authorization: Bearer <device_credential>)
+       ▼
+MCP Server (mcp/server)
+  ├─ identity.resolve: Authorization: Device <credential> → Backend POST /api/v1/identity/mcp/token
+  │        → 短期用户 JWT (sub=user, dev=device; org=提示，非权威)
+  └─ biz_client: GET /api/v1/stores/{id}/...  Authorization: Bearer <user JWT>  (X-Request-Id)
+       ▼
+Backend (FastAPI)
+  ├─ SEC-1 resolve_tenant_context(user.sub → organization_members 实时校验)  # 禁用/非成员/跨租户 → 403
+  ├─ resolve_biz_access: store∈org → account → credential(scope 快照) → L1 能力=四集合求交(fail-closed)
+  └─ CatalogQueryService → Adapter(Mock) → 业务投影（PII 默认脱敏，无 secret/内部主键）
+```
+
+- **Agent 不传 org/user_id**：工具 schema 无这些参数；传入也被忽略/拒绝，改变不了身份/租户。
+- **MCP 从认证上下文解析**：用户身份来自设备凭证（服务端换 JWT），非 Agent 输入。
+- **Backend 再校验 Membership**：即使 MCP 签发了 token，后端每请求 SEC-1 以 DB 实时成员关系为准（禁用成员/退组/降级/跨租户即时 403）；带 `dev` 的 token 还逐请求校验设备状态（撤销即时拒绝）。
+
+### 15.2 验收场景（真实运行结果，23/23）
+
+| # | 场景 | 预期/结果 |
+|---|---|---|
+| 0 | 未认证（无 Authorization） | `/mcp` **401**（fail-closed） |
+| A | Agent 传 org/organization_id 额外参数 | 身份/租户**不变**（仍 org A），输出无 `organization_id` |
+| D | 6 只读工具按用户 org 工作 | A(orgA) 只见 store101、B(orgB) 只见 store201、C(orgC) 只见 store301；list_products/get_product/list_orders/get_order/get_inventory 均 ok |
+| C | **无权限：禁用成员** 设备的 list_stores | 后端 SEC-1 拒绝 → **403 forbidden**（"无有效组织成员关系"） |
+| H | **无权限：跨租户 store**（cred-A 访问 org B 的 201） | **403 forbidden** |
+| H | **无权限：空 scope 店铺**（org C store 301 无 scope） | **403 capability_not_supported**（L1 fail-closed：`scope_not_granted:product`） |
+| G | **多组织且无活动组织** | **org_required (409)**（不随便选，I6；须显式切换 E5，非工具参数） |
+| — | 撤销设备 / 无效凭证 | **device_revoked(401)** / **invalid_device_credential(401)** |
+| E | 工具输出 Secret/PII/内部主键 | 订单 PII 默认 `masked=true`；无 access_token/secret/设备凭证/JWT/`organization_id`/`user_id`/`device_id` |
+| F | Mock/真实区分 | 信封 `mock=true` + `source=internal-business-api`（Mock 平台客户端；真实平台 NOT VERIFIED） |
+
+### 15.3 复现命令
+
+```powershell
+# 需 mcp/.venv 与 backend/.venv 均已安装
+pwsh -File mcp\verify_integration.ps1            # TASK-06 端到端（23/23）
+pwsh -File mcp\verify_identity_live.ps1          # P2.7 多租户隔离（19/19）
+pwsh -File mcp\verify_biz_live.ps1               # P2.6-006 设备凭证业务集成（16/16）
+```
+
+> 说明：本集成测试在**真实后端**上验证了 SEC-1 成员实时校验（禁用成员 403）、跨租户 403、L1 能力门控
+> （空 scope → 403 capability_not_supported）、多组织 org_required 与 6 工具按 org 工作；所有拒绝均为
+> **结构化 fail-closed**，无数据泄露。**真实 Shopee / MySQL8 InnoDB 并发 / Redis / 真实 TLS / DSH 桌面 GUI = NOT VERIFIED**。
+
 

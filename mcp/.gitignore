@@ -11,3 +11,5 @@ e2e-run.err.log
 .live_mcp.log
 .identity_backend.log
 .identity_mcp.log
+.task06_backend.log
+.task06_mcp.log

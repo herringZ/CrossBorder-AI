@@ -31,12 +31,14 @@ mcp/
 │  ├─ verify_biz_tools.py      # 6 只读业务工具契约测试（Fake 身份端点 + Fake 业务 API，23 项）
 │  ├─ verify_biz_live.py       # 真实集成：设备凭证 -> 真实后端 REST -> Service -> Mock Adapter（16 项）
 │  ├─ verify_identity_live.py  # 真实多租户隔离：多设备/多 org/撤销/失效（19 项）
+│  ├─ verify_identity_integration.py # TASK-06 端到端：成员实时校验/无权限拒绝/多组织/6 工具（23 项）
 │  └─ support/serve_biz_backend.py  # 真实后端 harness（backend venv；种子 SQLite + MockShopeeClient + 设备）
 ├─ requirements.txt   # mcp==2.3.0, uvicorn（httpx2/pydantic 等由 mcp 依赖带入）
 ├─ run_server.ps1     # 前台启动
 ├─ verify.ps1         # 一键：启动->[A] 协议 + [C] 业务契约 ->关闭
 ├─ verify_biz_live.ps1      # 一键：真实后端 + MCP 的多进程集成验证
 ├─ verify_identity_live.ps1 # 一键：真实多租户隔离（多设备）验证
+├─ verify_integration.ps1   # 一键：TASK-06 用户级身份端到端集成验证
 └─ .gitignore
 ```
 
@@ -53,7 +55,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1
 
 预期：`SUMMARY 9/9 checks passed`（[A]，含 6 业务工具发现）、`SUMMARY 23/23 checks passed`（[C]）；
 在 DSH shell 内另有 `DSH-PROBE SUMMARY 4/4 checks passed`（[B]）。
-真实集成：`verify_biz_live.ps1` → 16/16；`verify_identity_live.ps1` → 19/19；`verify_identity_resolver.py` → 10/10。
+真实集成：`verify_biz_live.ps1` → 16/16；`verify_identity_live.ps1` → 19/19；`verify_integration.ps1` → 23/23；`verify_identity_resolver.py` → 10/10。
 
 ## 环境变量
 

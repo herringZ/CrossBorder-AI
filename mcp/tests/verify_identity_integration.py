@@ -1,0 +1,369 @@
+"""TASK-06 / P2.7 MCP ↔ DSH 用户级身份 — 端到端集成验证（多组织 / 无权限正确拒绝）。
+
+多进程真实集成（非 Fake 工具层）：
+  1) **backend venv** 启动真实后端（``serve_biz_backend.py``：真实路由 + 身份端点
+     ``/api/v1/identity/mcp/token`` + SEC-1 成员实时校验 + L1 能力门控 + Store/Product/
+     Order Service 层；种子化内存 SQLite + MockShopeeClient）。
+  2) **mcp venv** 启动真实 MCP Server（``python -m server.app``），``BIZ_API_BASE_URL`` 指向 1)。
+  3) 用 MCP Python SDK 客户端以**不同设备凭证**连接，验证 TASK-06 验收：
+
+     A. **Agent 不传 org/user_id**：6 业务工具 schema 无 org/organization_id/user_id/device_id；
+        传额外 org 参数不改变身份/租户。
+     B. **MCP 从认证上下文解析**：设备凭证→短期用户 JWT（MCP 侧完成），非 Agent 输入。
+     C. **Backend 再校验 Membership**：禁用成员的设备 -> 403（服务端成员实时校验拒绝）。
+     D. **6 只读工具按用户 org 工作**：A(orgA) 只见 store101、B(orgB) 只见 store201；
+        list_products/get_product/list_orders/get_order/get_inventory 均 ok。
+     E. **工具输出不含 Secret、默认脱敏**：订单买家 PII 默认脱敏；无 access_token/secret/
+        设备凭证/JWT/内部主键(organization_id/user_id/device_id)。
+     F. **Mock/真实区分**：结果信封 ``mock=true`` + ``source=internal-business-api``（Mock 平台客户端）。
+     G. **多组织**：多组织且无活动组织 -> org_required（不随便选）。
+     H. **无权限**：跨租户 store -> 403；空 scope 店铺能力门控 -> 403 capability_not_supported（L1 fail-closed）。
+
+运行（mcp venv，工作目录 mcp/）：
+    .venv\\Scripts\\python.exe tests\\verify_identity_integration.py
+
+退出码 0 仅当全部通过。真实 Shopee / MySQL8 / Redis = NOT VERIFIED（SQLite + Mock）。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+
+import httpx2
+from mcp import ClientSession
+from mcp.client.client import streamable_http_client
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MCP_DIR = os.path.abspath(os.path.join(HERE, ".."))
+REPO = os.path.abspath(os.path.join(MCP_DIR, ".."))
+BACKEND_DIR = os.path.join(REPO, "backend")
+MCP_PY = os.path.join(MCP_DIR, ".venv", "Scripts", "python.exe")
+BACKEND_PY = os.path.join(BACKEND_DIR, ".venv", "Scripts", "python.exe")
+JWT_SECRET = "p27-task06-integration-jwt-secret"
+
+# Must match mcp/tests/support/serve_biz_backend.py
+DEVICE_SECRET_A = "p27-dev-A-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_B = "p27-dev-B-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_REVOKED = "p27-dev-R-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_MULTI = "p27-dev-M-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_C = "p27-dev-C-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_DISABLED = "p27-dev-D-0123456789abcdefghijABCDEFGHIJ"
+INVALID_DEVICE_SECRET = "p27-dev-INVALID-0123456789abcdefghijABCDEFGHIJ"
+
+STORE_A, STORE_B, STORE_C = 101, 201, 301
+
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, evidence: str = "") -> None:
+    results.append((name, bool(ok), evidence))
+    print(("PASS" if ok else "FAIL") + f"  {name}" + (f"  | {evidence}" if evidence else ""), flush=True)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _wait_http(url: str, timeout_s: float = 90.0) -> bool:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            r = httpx2.get(url, timeout=2.0)
+            if r.status_code < 500:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def _parse_tool_result(res) -> dict:
+    text = "".join(getattr(b, "text", "") or "" for b in (getattr(res, "content", None) or []))
+    try:
+        return json.loads(text)
+    except Exception:  # noqa: BLE001
+        structured = getattr(res, "structuredContent", None) or getattr(res, "structured_content", None)
+        if isinstance(structured, dict):
+            return structured
+        return {"__raw__": text}
+
+
+def _schema_props(tool) -> dict:
+    schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema", None) or {}
+    return (schema.get("properties") or {}) if isinstance(schema, dict) else {}
+
+
+def _forbidden_keys(obj) -> list[str]:
+    found: list[str] = []
+
+    def walk(v):
+        if isinstance(v, dict):
+            for k, vv in v.items():
+                if k in ("organization_id", "organizationId", "org_id", "user_id", "device_id"):
+                    found.append(k)
+                walk(vv)
+        elif isinstance(v, list):
+            for vv in v:
+                walk(vv)
+
+    walk(obj)
+    return found
+
+
+async def _with_session(mcp_url: str, credential: str | None, body):
+    headers = {"Authorization": f"Bearer {credential}"} if credential else {}
+    async with httpx2.AsyncClient(headers=headers, timeout=30) as http_client:
+        async with streamable_http_client(mcp_url, http_client=http_client) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                return await body(session)
+
+
+async def _run_checks(mcp_url: str) -> None:
+    raw_all: list[str] = []
+
+    # 0. 未认证 -> 401
+    async with httpx2.AsyncClient(timeout=10) as c:
+        r = await c.post(mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                         headers={"Accept": "application/json, text/event-stream",
+                                  "Content-Type": "application/json"})
+        check("0 未认证 -> /mcp 401（fail-closed）", r.status_code == 401, f"HTTP {r.status_code}")
+
+    biz = {"list_stores", "list_products", "get_product", "list_orders", "get_order", "get_inventory"}
+
+    # ---- A: Agent 不传 org/user_id + 6 工具按用户 org 工作 + E/F ----
+    async def body_a(session):
+        tools = await session.list_tools()
+        names = sorted(t.name for t in tools.tools)
+        check("A 工具发现：system_ping + 6 只读业务工具",
+              biz.issubset(set(names)) and "system_ping" in names, f"tools={names}")
+        leak = [t.name for t in tools.tools if t.name in biz
+                and ({"org", "organization_id", "org_id", "user_id", "device_id"} & set(_schema_props(t)))]
+        check("A Agent 不传 org/user_id：6 工具 schema 无 org/user_id/device_id", not leak, f"leak={leak}")
+
+        # D: list_stores 仅本 org
+        body = _parse_tool_result(await session.call_tool("list_stores", {}))
+        ids = [it.get("id") for it in (body.get("data") or {}).get("items", [])]
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("D A(orgA) 只见本组织店铺 101（不含 201/301）",
+              body.get("ok") is True and STORE_A in ids and STORE_B not in ids and STORE_C not in ids,
+              f"ids={ids}")
+
+        # D: list_products (+E/F mock+source)
+        body = _parse_tool_result(await session.call_tool("list_products", {"store_id": STORE_A, "page_size": 2}))
+        items = (body.get("data") or {}).get("items") or []
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("D list_products 按 org 工作（items [1,2]）",
+              body.get("ok") is True and [i.get("item_id") for i in items] == [1, 2], f"ids={[i.get('item_id') for i in items]}")
+        check("F Mock/真实区分：信封 mock=true + source=internal-business-api",
+              body.get("mock") is True and body.get("source") == "internal-business-api",
+              f"mock={body.get('mock')} source={body.get('source')}")
+
+        # D: get_product / list_orders / get_order / get_inventory
+        gp = _parse_tool_result(await session.call_tool("get_product", {"store_id": STORE_A, "product_id": 1}))
+        raw_all.append(json.dumps(gp, ensure_ascii=False))
+        check("D get_product ok", gp.get("ok") is True and (gp.get("data") or {}).get("item_id") == 1,
+              f"item_id={(gp.get('data') or {}).get('item_id')}")
+
+        lo = _parse_tool_result(await session.call_tool("list_orders", {"store_id": STORE_A}))
+        sns = [o.get("order_sn") for o in (lo.get("data") or {}).get("items", [])]
+        raw_all.append(json.dumps(lo, ensure_ascii=False))
+        check("D list_orders ok", lo.get("ok") is True and sns == ["SN1", "SN2"], f"sns={sns}")
+
+        go = _parse_tool_result(await session.call_tool("get_order", {"store_id": STORE_A, "order_id": "SN1"}))
+        raw = json.dumps(go, ensure_ascii=False)
+        raw_all.append(raw)
+        addr = (go.get("data") or {}).get("recipient_address") or {}
+        check("E get_order ok + 买家 PII 默认脱敏（无明文）",
+              go.get("ok") is True and addr.get("masked") is True
+              and "Alice Real Name" not in raw and "0900000000" not in raw, f"masked={addr.get('masked')}")
+
+        gi = _parse_tool_result(await session.call_tool("get_inventory", {"store_id": STORE_A, "item_id": 1}))
+        raw_all.append(json.dumps(gi, ensure_ascii=False))
+        check("D get_inventory ok", gi.get("ok") is True and (gi.get("data") or {}).get("item_id") == 1,
+              f"data.item_id={(gi.get('data') or {}).get('item_id')}")
+
+        # A: 传额外 org 参数不改变身份/租户
+        body = _parse_tool_result(await session.call_tool(
+            "list_products", {"store_id": STORE_A, "org": "org-c", "organization_id": 3}))
+        raw = json.dumps(body, ensure_ascii=False)
+        raw_all.append(raw)
+        ok_ignored = body.get("ok") is True and [i.get("item_id") for i in (body.get("data") or {}).get("items", [])] == [1, 2]
+        rejected = body.get("ok") is False and (body.get("error") or {}).get("code") in ("validation_error", "invalid_request")
+        check("A 传 org/organization_id 参数不改变身份/租户（且输出无 organization_id）",
+              (ok_ignored or rejected) and "organization_id" not in raw,
+              f"ignored={ok_ignored} rejected={rejected} err={body.get('error')}")
+
+        # H: 跨租户 store -> 403
+        body = _parse_tool_result(await session.call_tool("list_products", {"store_id": STORE_B}))
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("H 跨租户 store 201 -> 403 forbidden（无 org 越权）",
+              body.get("ok") is False and (body.get("error") or {}).get("code") == "forbidden"
+              and (body.get("error") or {}).get("http_status") == 403, f"err={body.get('error')}")
+
+    await _with_session(mcp_url, DEVICE_SECRET_A, body_a)
+
+    # ---- B: 另一用户不同 org -> 只本 org ----
+    async def body_b(session):
+        body = _parse_tool_result(await session.call_tool("list_stores", {}))
+        ids = [it.get("id") for it in (body.get("data") or {}).get("items", [])]
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("D B(orgB) 只见本组织店铺 201（不含 101/301）",
+              body.get("ok") is True and STORE_B in ids and STORE_A not in ids and STORE_C not in ids,
+              f"ids={ids}")
+
+    await _with_session(mcp_url, DEVICE_SECRET_B, body_b)
+
+    # ---- C: Backend 再校验 Membership —— 禁用成员 -> 403 ----
+    async def body_disabled(session):
+        body = _parse_tool_result(await session.call_tool("list_stores", {}))
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("C 禁用成员设备 -> Backend 拒绝（403 forbidden，成员实时校验）",
+              body.get("ok") is False and (body.get("error") or {}).get("http_status") == 403,
+              f"err={body.get('error')}")
+
+    await _with_session(mcp_url, DEVICE_SECRET_DISABLED, body_disabled)
+
+    # ---- H: 空 scope 店铺能力门控 -> 403 capability_not_supported（L1 fail-closed）----
+    async def body_c(session):
+        stores = _parse_tool_result(await session.call_tool("list_stores", {}))
+        raw_all.append(json.dumps(stores, ensure_ascii=False))
+        ids = [it.get("id") for it in (stores.get("data") or {}).get("items", [])]
+        check("D C(orgC) list_stores ok（仅 301）", stores.get("ok") is True and ids == [STORE_C], f"ids={ids}")
+        body = _parse_tool_result(await session.call_tool("list_products", {"store_id": STORE_C}))
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("H 空 scope 店铺 -> 403 capability_not_supported（无权限 fail-closed）",
+              body.get("ok") is False and (body.get("error") or {}).get("code") == "capability_not_supported"
+              and (body.get("error") or {}).get("http_status") == 403, f"err={body.get('error')}")
+
+    await _with_session(mcp_url, DEVICE_SECRET_C, body_c)
+
+    # ---- G: 多组织无活动组织 -> org_required ----
+    async def body_multi(session):
+        body = _parse_tool_result(await session.call_tool("list_stores", {}))
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("G 多组织且无活动组织 -> org_required（不随便选）",
+              body.get("ok") is False and (body.get("error") or {}).get("code") == "org_required",
+              f"err={body.get('error')}")
+
+    await _with_session(mcp_url, DEVICE_SECRET_MULTI, body_multi)
+
+    # ---- 失效/无效拒绝 ----
+    async def body_revoked(session):
+        body = _parse_tool_result(await session.call_tool("list_stores", {}))
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("失效撤销设备 -> device_revoked（fail-closed）",
+              body.get("ok") is False and (body.get("error") or {}).get("code") == "device_revoked",
+              f"err={body.get('error')}")
+
+    await _with_session(mcp_url, DEVICE_SECRET_REVOKED, body_revoked)
+
+    async def body_invalid(session):
+        body = _parse_tool_result(await session.call_tool("list_stores", {}))
+        raw_all.append(json.dumps(body, ensure_ascii=False))
+        check("无效设备凭证 -> 拒绝（无数据）",
+              body.get("ok") is False and (body.get("error") or {}).get("code") in
+              ("invalid_device_credential", "unauthorized"), f"err={body.get('error')}")
+
+    await _with_session(mcp_url, INVALID_DEVICE_SECRET, body_invalid)
+
+    # ---- E: 全局无泄露 ----
+    joined = "\n".join(raw_all)
+    secret_leak = [s for s in (DEVICE_SECRET_A, DEVICE_SECRET_B, DEVICE_SECRET_C,
+                               DEVICE_SECRET_DISABLED, DEVICE_SECRET_MULTI, DEVICE_SECRET_REVOKED)
+                   if s in joined]
+    check("E 任何工具输出均无设备凭证/JWT 泄露", not secret_leak, f"leak={secret_leak}")
+    check("E 任何工具输出均无 organization_id/user_id/device_id",
+          not any(k in joined for k in ("organization_id", "user_id", "device_id")),
+          "checked all outputs")
+
+
+def _terminate(proc: subprocess.Popen | None, name: str) -> None:
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    print(f"[live] stopped {name} (returncode={proc.returncode})", flush=True)
+
+
+def main() -> None:
+    if not os.path.exists(MCP_PY):
+        print(f"mcp venv python missing: {MCP_PY}", file=sys.stderr)
+        sys.exit(2)
+    if not os.path.exists(BACKEND_PY):
+        print(f"backend venv python missing: {BACKEND_PY}", file=sys.stderr)
+        sys.exit(2)
+
+    backend_port = _free_port()
+    mcp_port = _free_port()
+    backend_url = f"http://127.0.0.1:{backend_port}"
+    mcp_url = f"http://127.0.0.1:{mcp_port}/mcp"
+
+    backend_log = open(os.path.join(MCP_DIR, ".task06_backend.log"), "w", encoding="utf-8")
+    mcp_log = open(os.path.join(MCP_DIR, ".task06_mcp.log"), "w", encoding="utf-8")
+    backend_proc = None
+    mcp_proc = None
+    try:
+        print(f"[live] starting REAL backend (backend venv) on {backend_url}", flush=True)
+        backend_proc = subprocess.Popen(
+            [BACKEND_PY, os.path.join(HERE, "support", "serve_biz_backend.py"),
+             "--port", str(backend_port), "--secret", JWT_SECRET],
+            cwd=REPO, stdout=backend_log, stderr=subprocess.STDOUT,
+        )
+        if not _wait_http(f"{backend_url}/health/live", timeout_s=90) and not _wait_http(f"{backend_url}/health", timeout_s=10):
+            print("[live] backend failed to become ready; log tail:", flush=True)
+            backend_log.flush()
+            with open(backend_log.name, encoding="utf-8", errors="replace") as f:
+                print("".join(f.readlines()[-60:]), flush=True)
+            sys.exit(1)
+        check("REAL backend /health reachable", True, backend_url)
+
+        env = os.environ.copy()
+        env.update({
+            "MCP_HOST": "127.0.0.1", "MCP_PORT": str(mcp_port), "MCP_TOKEN": "",
+            "MCP_LOG_LEVEL": "warning", "BIZ_API_BASE_URL": backend_url,
+            "BIZ_API_TIMEOUT": "15", "PYTHONPATH": MCP_DIR, "PYTHONUTF8": "1",
+        })
+        env.pop("BIZ_API_TOKEN", None)
+        print(f"[live] starting MCP server (mcp venv) on {mcp_url}", flush=True)
+        mcp_proc = subprocess.Popen(
+            [MCP_PY, "-m", "server.app"], cwd=MCP_DIR, env=env,
+            stdout=mcp_log, stderr=subprocess.STDOUT,
+        )
+        if not _wait_http(f"http://127.0.0.1:{mcp_port}/health", timeout_s=60):
+            print("[live] MCP server failed to become ready; log tail:", flush=True)
+            mcp_log.flush()
+            with open(mcp_log.name, encoding="utf-8", errors="replace") as f:
+                print("".join(f.readlines()[-40:]), flush=True)
+            sys.exit(1)
+        check("MCP server /health reachable", True, f"http://127.0.0.1:{mcp_port}/health")
+
+        asyncio.run(_run_checks(mcp_url))
+    finally:
+        _terminate(mcp_proc, "MCP server")
+        _terminate(backend_proc, "REAL backend")
+        backend_log.close()
+        mcp_log.close()
+
+    passed = sum(1 for _, ok, _ in results if ok)
+    total = len(results)
+    print(f"\nTASK-06 INTEGRATION SUMMARY {passed}/{total} checks passed", flush=True)
+    sys.exit(0 if passed == total else 1)
+
+
+if __name__ == "__main__":
+    main()
