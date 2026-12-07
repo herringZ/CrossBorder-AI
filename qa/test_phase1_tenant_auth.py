@@ -26,9 +26,10 @@ from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
-from app.models.enums import Platform, StoreStatus
-from app.models.organization import Organization
+from app.models.enums import MemberRole, MemberStatus, Platform, StoreStatus
+from app.models.organization import Organization, OrganizationMember
 from app.models.store import Store
+from app.models.user import User
 from app.security.jwt import encode_hs256
 
 TEST_SECRET = "qa-phase1-jwt-secret"
@@ -54,6 +55,15 @@ def client(monkeypatch: pytest.MonkeyPatch):
             [
                 Organization(id=ORG_A, name="Org A", slug="org-a"),
                 Organization(id=ORG_B, name="Org B", slug="org-b"),
+                User(id=7, email="op@example.com"),
+                User(id=8, email="admin@example.com"),
+                # SEC-1：受保护请求需实时校验 organization_members（ACTIVE），否则 403
+                OrganizationMember(id=1, organization_id=ORG_A, user_id=7,
+                                   role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=2, organization_id=ORG_B, user_id=7,
+                                   role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=3, organization_id=ORG_A, user_id=8,
+                                   role=MemberRole.ADMIN, status=MemberStatus.ACTIVE),
                 Store(id=STORE_A, organization_id=ORG_A, platform=Platform.SHOPEE,
                       name="Store A", external_store_id="shop-a", status=StoreStatus.ACTIVE),
                 Store(id=STORE_B, organization_id=ORG_B, platform=Platform.SHOPEE,

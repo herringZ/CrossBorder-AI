@@ -26,7 +26,8 @@ from app.db.session import get_db
 from app.main import app
 from app.models.approval import ApprovalRequest
 from app.models.audit import AuditLog
-from app.models.organization import Organization
+from app.models.enums import MemberRole, MemberStatus
+from app.models.organization import Organization, OrganizationMember
 from app.models.user import User
 from app.security.approval import ApprovalRequiredError, requires_approval
 from app.security.jwt import encode_hs256
@@ -56,6 +57,13 @@ def engine(monkeypatch: pytest.MonkeyPatch):
                 Organization(id=ORG_B, name="Org B", slug="org-b"),
                 User(id=7, email="op@example.com"),
                 User(id=8, email="admin@example.com"),
+                # SEC-1：受保护请求需实时校验 organization_members（ACTIVE）
+                OrganizationMember(id=1, organization_id=ORG_A, user_id=7,
+                                   role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=2, organization_id=ORG_A, user_id=8,
+                                   role=MemberRole.ADMIN, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=3, organization_id=ORG_B, user_id=8,
+                                   role=MemberRole.ADMIN, status=MemberStatus.ACTIVE),
             ]
         )
         s.commit()

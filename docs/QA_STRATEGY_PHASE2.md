@@ -223,3 +223,26 @@
 - 复用：`backend/tests/test_pii_compliance.py`（回归通过）；`qa/test_docker_deploy.py` 更新为校验 compose 密钥 fail-fast（DEP-1 已修复）。
 - SEC-P2 测试矩阵：本文 §7（10 项，**全部待实现**，待 API 落地后补真实用例）。
 - 运行记录：见 §4.1（真实命令与结果）。
+
+---
+
+## 9. P2.6-002 QA 自动化覆盖（本期新增，已真实运行）
+
+> 任务：P2.6-002-08（QA）。新增 `qa/test_p2_6_002_*.py`（5 文件 / 27 项，全部真实通过），
+> 复用 `platform/crossborder_oauth`、`PlatformCredentialService`、`TokenRefreshService`、`ApprovalService`、`TenantScopedRepository`，不重复造轮子。
+
+| 维度（契约/CTO §五） | QA 文件 | 说明 |
+|---|---|---|
+| ①⑨ SEC-1 Membership 实时校验（禁用/退组/角色降级旧 JWT 立即失效、缓存不残留、JWT role 不可信、伪造头忽略） | `qa/test_p2_6_002_membership.py`（7） | API 级 + 缓存失效断言 |
+| ② Store.shop_type Migration（升级 unknown / downgrade 删列保数据 / 元数据默认） | `qa/test_p2_6_002_lifecycle_migration.py`（2/5） | SQLite 替身真实执行 Alembic 0006 |
+| ③ OAuth State/Callback（Mock 全流程、重放/过期/篡改/跨租户拒绝） | `qa/test_p2_6_002_oauth.py`（6） | authorize 仅返回 state；callback 建 Store |
+| ④ Token 加密落库（库内密文 / ORM 明文 / 响应无明文） | `qa/test_p2_6_002_oauth.py` + `qa/test_p2_6_002_leak.py` | at-rest 密文断言 |
+| ⑤ Token 刷新（锁互斥、并发不覆盖旧→新、失效置 EXPIRED、退避） | `qa/test_p2_6_002_refresh.py`（5） | 内存锁/状态 + FakeRefresher |
+| ⑥ 解绑后凭证不可用 | `qa/test_p2_6_002_lifecycle_migration.py`（3/5） | `CredentialUnusableError` + 审计 |
+| ⑦ 跨租户 403 / 不存在 404 | 上述 lifecycle + membership | 归属校验 |
+| ⑧ Secret/Token 泄露扫描（响应/日志/错误/DTO 不含明文） | `qa/test_p2_6_002_leak.py`（4） | 脱敏/掩码/错误信息 |
+| ⑨ 旧 JWT 权限降级 | `qa/test_p2_6_002_membership.py` | 同一旧 JWT 下次请求即时降级 |
+
+- 同时修复 SEC-1 引入的既有 qa 漂移：`qa/test_phase1_tenant_auth.py` / `qa/test_phase1_audit_approval.py` 夹具补种 `organization_members(ACTIVE)`（未删除任何用例）。
+- 真实结果：`pytest qa -q` → **121 passed**；`pytest backend` → **101 passed, 3 skipped**。
+- **NOT VERIFIED**：真实 MySQL8（SQLite 替身）、真实 Redis 锁/幂等、Celery Beat 真实触发、真实 Shopee OAuth/Token 刷新/revoke（Mock）。
