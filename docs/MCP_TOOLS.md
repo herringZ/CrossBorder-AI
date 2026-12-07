@@ -13,7 +13,7 @@
 | 项 | 值 |
 |---|---|
 | 服务名 `serverInfo.name` | `crossborder-ai-mcp` |
-| 版本 `serverInfo.version` | `0.4.0`（P2.8-06 同步查询/受控触发 + P2.7-001 用户级身份） |
+| 版本 `serverInfo.version` | `0.5.0`（P2.9-08 业务统计工具 + 受控只读同步不等待；P2.8-06 同步查询/受控触发 + P2.7-001 用户级身份） |
 | 传输 | MCP Streamable HTTP（`POST/GET/DELETE /mcp`，`json_response=true`） |
 | 默认监听 | `http://127.0.0.1:8000/mcp`（可用 `MCP_HOST`/`MCP_PORT` 覆盖） |
 | 健康检查 | `GET /health`（免认证，仅存活探测，不暴露工具/身份） |
@@ -33,12 +33,17 @@
 | `list_orders` | 订单列表（时间窗 ≤15 天；买家 PII 默认脱敏） | ✅ |
 | `get_order` | 订单详情（买家 PII 默认脱敏） | ✅ |
 | `get_inventory` | 库存详情（按 item_id，可选 model_id） | ✅ |
+| `get_store_overview` | 店铺/组织业务总览（商品/SKU/订单/低库存/同步聚合；返回来源+最后同步；P2.9-08） | ✅ |
+| `get_product_statistics` | 商品统计（总数/在架/软删/按状态；来源+最后同步；P2.9-08） | ✅ |
+| `get_order_statistics` | 订单统计（总数/状态分布/金额**按币种隔离**；来源+最后同步；P2.9-08） | ✅ |
+| `list_low_stock_items` | 低库存商品列表（分页；阈值店铺默认+SKU 覆盖，未设/缺失不误判；P2.9-08） | ✅ |
 | `list_sync_tasks` | 当前用户组织的同步任务列表（P2.8-06；只读） | ✅ |
 | `get_sync_task` | 单个同步任务详情（进度/结果/错误/时间；P2.8-06；只读） | ✅ |
 | `trigger_sync` | 受控**只读**同步触发（仅 products/orders/inventory；平台侧只读；P2.8-06） | ✅（只读同步） |
 
 > 6 个只读业务工具的完整规范（用途/参数 Schema/边界/身份认证/组织隔离/店铺权限/统一错误/
-> 结构化返回/请求追踪/超时/DSH 演示）见 **§12（P2.6-006）**；3 个同步工具（查询 + 受控只读触发）见 **§16（P2.8-06）**。
+> 结构化返回/请求追踪/超时/DSH 演示）见 **§12（P2.6-006）**；3 个同步工具（查询 + 受控只读触发）见 **§16（P2.8-06）**；
+> 4 个业务统计工具（总览/商品/订单/低库存）见 **§17（P2.9-08）**。
 > 本节起为 `system_ping` 历史说明。
 
 ### 2.1 `system_ping`
@@ -469,7 +474,7 @@ curl http://127.0.0.1:8000/health
 **(c) 安装 bundle 并做工具调用验证**
 1. Plugins → Add plugin → 选择 `E:\Project\crossborder-ai\dsh\mcp-bundle-example`
    （或 `plugin_manager` → `install_bundle` → `target = ...\dsh\mcp-bundle-example`）；
-2. 新会话应出现 `mcp__demo__*` 工具（当前共 **10 个**：system_ping + 6 只读业务 + 3 同步 `list_sync_tasks`/`get_sync_task`/`trigger_sync`；见 §16）；
+2. 新会话应出现 `mcp__demo__*` 工具（当前共 **14 个**：system_ping + 6 只读业务 + 4 业务统计 `get_store_overview`/`get_product_statistics`/`get_order_statistics`/`list_low_stock_items` + 3 同步 `list_sync_tasks`/`get_sync_task`/`trigger_sync`；见 §16/§17）；
 3. 调用 `mcp__demo__system_ping` → `status=ok`、`version=0.2.0`；调用失败见 (d)。
 
 **(d) 认证失败处理**
@@ -500,10 +505,11 @@ mcp__demo__get_inventory  { "store_id": 101, "item_id": 1 }
 | 协议 + 工具发现（system_ping） | `mcp\verify.ps1` → tests/verify_mcp.py | **9/9 PASS**（tools/list = 7 工具） |
 | DSH 同款 SDK 客户端 | verify.ps1 [B]（`@modelcontextprotocol/client`） | **4/4 PASS**（发现 7 工具、调用 system_ping） |
 | 只读业务工具契约（Fake 内部 API + Fake 身份端点） | `tests/verify_biz_tools.py` | **23/23 PASS**（含 403/404/500/超时/追踪/无 org/redaction/凭证不泄露/fail-closed/无写工具） |
+| **业务统计工具契约（Fake 内部 API + Fake 身份端点，P2.9-08）** | `tests/verify_stats_tools.py` | **26/26 PASS**（总览/商品/订单/低库存 + 来源·最后同步 + 币种隔离 + 分页 + 多组织/无权限/跨租户拒绝 + 无 org/无 secret + 受控只读同步不等待） |
 | MCP→真实后端 REST→Service→Mock Adapter（设备凭证身份） | `mcp\verify_biz_live.ps1` | **16/16 PASS**（列表/详情/PII 脱敏/404/跨租户 403/无 secret 泄露/追踪） |
 | 身份解析器（缓存/刷新/fail-closed） | `tests/verify_identity_resolver.py` | **10/10 PASS**（缓存命中/提前刷新/无效/撤销/缺凭证/不可达） |
 | **P2.7 多租户隔离（真实后端 + 真实 MCP，多设备）** | `mcp\verify_identity_live.ps1` | **19/19 PASS**（A/B 各见各 org、org 参数无效、跨租户 403、org_required、撤销/无效拒绝、无泄露） |
-| **TASK-06 用户级身份端到端（多组织/无权限正确拒绝）** | `mcp\verify_integration.ps1` | **23/23 PASS**（A/B/C 各见各 org、禁用成员→403、空 scope→403 capability_not_supported、org_required、6 工具、PII 脱敏、mock 区分、无泄露） |
+| **TASK-06 用户级身份端到端（多组织/无权限正确拒绝）** | `mcp\verify_integration.ps1` | **40/40 PASS**（A/B/C 各见各 org、禁用成员→403、空 scope→403 capability_not_supported、org_required、6 工具、PII 脱敏、mock 区分、无泄露；P2.9-08 新增 4 统计工具真实后端 + 跨租户统计 403） |
 
 > `verify_biz_live.py` / `verify_identity_live.py` 起真实后端（backend venv，种子 SQLite + MockShopeeClient +
 > 身份端点）与真实 MCP Server（mcp venv），用 MCP Python SDK 通过 Streamable HTTP 驱动。
@@ -569,7 +575,7 @@ tools/call 请求头 Authorization: Bearer <device_credential>
 | 业务工具契约（Fake 身份端点 + Fake 业务 API；redaction/fail-closed/无 org） | `tests/verify_biz_tools.py` | **23/23 PASS** |
 | 真实 P2.6-006 集成（设备凭证） | `mcp\verify_biz_live.ps1` | **16/16 PASS** |
 | **真实 P2.7 多租户隔离（多设备）** | `mcp\verify_identity_live.ps1` | **19/19 PASS** |
-| **TASK-06 端到端集成（多组织/无权限/成员实时校验）** | `mcp\verify_integration.ps1` | **23/23 PASS** |
+| **TASK-06 端到端集成（多组织/无权限/成员实时校验）** | `mcp\verify_integration.ps1` | **40/40 PASS** |
 | 协议 + system_ping + DSH 同款 SDK | `mcp\verify.ps1` | **9/9 + 4/4 PASS** |
 
 > `verify_identity_live.py` 用两个用户（不同 org）各自设备凭证连接：A 只见 org A 店铺(101)、B 只见 org B 店铺(201)；
@@ -581,7 +587,7 @@ tools/call 请求头 Authorization: Bearer <device_credential>
 
 ## 15. TASK-06 用户级身份端到端集成（MCP ↔ DSH ↔ Backend）
 
-> 状态：**已在真实后端（含 SEC-1 成员实时校验 + L1 能力门控）+ 真实 MCP Server 上端到端验证**（`mcp/verify_integration.ps1` → `tests/verify_identity_integration.py`，**23/23 PASS**）。
+> 状态：**已在真实后端（含 SEC-1 成员实时校验 + L1 能力门控）+ 真实 MCP Server 上端到端验证**（`mcp/verify_integration.ps1` → `tests/verify_identity_integration.py`，**40/40 PASS**，含 P2.9-08 统计工具）。
 > 真实 Shopee / MySQL8 / Redis = NOT VERIFIED（SQLite + Mock 平台客户端，非伪造）。
 
 ### 15.1 端到端身份链路（Agent 不可控身份/租户）
@@ -606,7 +612,7 @@ Backend (FastAPI)
 - **MCP 从认证上下文解析**：用户身份来自设备凭证（服务端换 JWT），非 Agent 输入。
 - **Backend 再校验 Membership**：即使 MCP 签发了 token，后端每请求 SEC-1 以 DB 实时成员关系为准（禁用成员/退组/降级/跨租户即时 403）；带 `dev` 的 token 还逐请求校验设备状态（撤销即时拒绝）。
 
-### 15.2 验收场景（真实运行结果，23/23）
+### 15.2 验收场景（真实运行结果，40/40）
 
 | # | 场景 | 预期/结果 |
 |---|---|---|
@@ -639,7 +645,7 @@ pwsh -File mcp\verify_biz_live.ps1               # P2.6-006 设备凭证业务�
 ## 16. P2.8-06 只读同步工具（同步查询 + 受控只读触发）
 
 > 状态：**已实现并经真实后端（真实 Catalog 同步引擎，SQLite + MockShopeeClient）+ 真实 MCP 集成验证**；
-> `verify_sync_tools.py` **19/19**、`verify_identity_integration.py` **33/33**（含同步段）。真实 Shopee / MySQL8 / Redis = NOT VERIFIED。
+> `verify_sync_tools.py` **20/20**、`verify_identity_integration.py` **40/40**（含同步段）。真实 Shopee / MySQL8 / Redis = NOT VERIFIED。
 > 完整说明见 **`docs/P2.8_DSH_INTEGRATION.md`**。服务实现：`mcp/server/biz_client.py`、`mcp/server/biz_tools.py`。
 
 ### 16.1 工具
@@ -648,10 +654,11 @@ pwsh -File mcp\verify_biz_live.ps1               # P2.6-006 设备凭证业务�
 |---|---|---|---|---|
 | `list_sync_tasks` | 当前用户组织的同步任务列表（只读，GET `/api/v1/sync/jobs`） | — | `store_id`(≥1)、`limit`(1..200，默认50) | `{items:[SyncTask]}` |
 | `get_sync_task` | 单个同步任务详情（只读，GET `/api/v1/sync/jobs/{id}`） | `job_id`(≥1) | — | `SyncTask` |
-| `trigger_sync` | 受控**只读**同步触发（POST `/api/v1/sync/jobs` `{store_id,resources:[resource],job_type,run_immediately:true}`） | `store_id`(≥1)、`resource`(`products`\|`orders`\|`inventory`) | `job_type`(`incremental`\|`full`) | `{items:[SyncTask]}` |
+| `trigger_sync` | 受控**只读**同步触发（POST `/api/v1/sync/jobs` `{store_id,resources:[resource],job_type,run_immediately:wait}`） | `store_id`(≥1)、`resource`(`products`\|`orders`\|`inventory`) | `job_type`(`incremental`\|`full`)、`wait`(默认 `false` 不等待) | `{items:[SyncTask]}` |
 
 - **仅只读同步**：`trigger_sync.resource` 为枚举 products/orders/inventory（无写/新增类资源）；平台侧**永不写入**，只从平台拉取 → 写本地镜像。
 - **受控**：无自由 `scope`/`body`/`query`/`url` 参数，Agent 不能构造任意请求；后端再校验 store 属当前 org、角色 owner/admin/operator、能力门控。
+- **不等待 / 返回 task_id（P2.9-08）**：`trigger_sync` 默认 `wait=false` → 仅创建任务（`run_immediately=false`）并**立即返回任务句柄**（`id`/`job_ref`），由调度器/Worker 异步执行；`wait=true` 兼容 P2.8 同步执行（返回最终结果）。后端对同店同资源在途任务**去重**（响应 `deduplicated`），避免重复/频繁触发堆积；**不能**按任意 `task_id` 触发（仅创建受控只读新任务）。
 - **任务投影脱敏**：数据字段 `id/job_id,store_id,platform,resource,job_type,sync_type,status,attempts,scope,started_at,finished_at,stats,error`；MCP 边界剔除 `organization_id`/`requested_by_user_id`/`idempotency_key`。
 - **状态**：`pending`→`running`→`success`/`partial_success`/`failed`，可 `cancelled`（终态）。
 
@@ -665,11 +672,66 @@ pwsh -File mcp\verify_biz_live.ps1               # P2.6-006 设备凭证业务�
 
 | 测试 | 命令 | 结果 |
 |---|---|---|
-| 同步工具契约（Fake 内部 API + Fake 身份端点） | `mcp\.venv\Scripts\python.exe tests\verify_sync_tools.py` | **19/19 PASS** |
-| **TASK-06 用户级身份 + 同步端到端** | `mcp\verify_integration.ps1` | **33/33 PASS** |
+| 同步工具契约（Fake 内部 API + Fake 身份端点） | `mcp\.venv\Scripts\python.exe tests\verify_sync_tools.py` | **20/20 PASS** |
+| **TASK-06 用户级身份 + 同步 + 统计端到端** | `mcp\verify_integration.ps1` | **40/40 PASS** |
 
 > 实测节选：`trigger_sync(products, store 101) -> status=success created=3`；`list_sync_tasks A -> ids=[1]/store101`、
 > `B -> ids=[2]/store201`；`跨租户 trigger -> 403`、`跨租户 get -> 404`；`禁用成员 -> 403`；`org_required(409)`。
+> **真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
+
+---
+
+## 17. P2.9-08 业务统计工具（总览/商品/订单/低库存）+ 受控只读同步
+
+> 状态：**已实现并经契约测试（Fake）+ 真实后端（SQLite + MockShopeeClient）+ 真实 MCP 集成验证**；
+> `verify_stats_tools.py` **26/26**、`verify_integration.py` **40/40**（含统计段）。
+> **真实 Shopee / MySQL8 / Redis = NOT VERIFIED**（无凭证 / 未联网 / 无 Redis / 无 Worker）。
+> 服务实现：`mcp/server/biz_client.py`（`stats_*` 方法）、`mcp/server/biz_tools.py`（4 个工具 + `_ensure_store_owned` / `_decorate_stats`）。
+> **复用**：只读聚合完全复用后端 `/api/v1/stats/*`（`BusinessStatsService`，Web 与 MCP 共用 Service 层，MCP 不直连 DB、不复制统计口径）。
+
+### 17.1 工具
+
+| 工具 | 用途 | 后端（只读） | 必填参数 | 可选参数（边界） | 返回 `data` |
+|---|---|---|---|---|---|
+| `get_store_overview` | 店铺/组织总览聚合（商品/SKU/订单/低库存/同步） | `GET /api/v1/stats/overview` | — | `store_id`(≥1；省略=本 org 全店) | `{data_source,last_sync_at,as_of,store_id?,products,skus,orders,inventory,sync}` |
+| `get_product_statistics` | 商品统计（总数/在架/软删/按状态） | `GET /api/v1/stats/products` | — | `store_id`(≥1) | `{data_source,last_sync_at,total,active,soft_deleted,by_status,store_id?}` |
+| `get_order_statistics` | 订单统计（总数/状态分布/金额**按币种隔离**） | `GET /api/v1/stats/orders` | — | `store_id`(≥1) | `{data_source,last_sync_at,total,status_distribution,amount_by_currency,currency_isolation:true,store_id?}` |
+| `list_low_stock_items` | 低库存商品列表（分页；阈值店铺默认+SKU 覆盖） | `GET /api/v1/stats/inventory/low-stock` | — | `store_id`(≥1)、`offset`(≥0)、`page_size`(1..100，默认20) | `{items,page{offset,page_size,total,returned,sample_size,truncated,sample_cap},counts,data_source,last_sync_at,store_id?}` |
+
+### 17.2 关键口径
+
+- **返回数据来源 + 最后同步**：每个统计结果都带
+  - `data_source = "local-mirror"`（+ `data_source_note`：本地镜像，由 **Shopee 只读同步**写入，**非平台实时**）；
+  - `last_sync_at`：该 org/店铺最近一次**成功**同步完成时间（来自 `/api/v1/stats/sync` 的 `last_success_at`，可为 `null`）；
+  - `as_of`：本次统计生成时间（UTC）。
+- **币种分开（关键）**：`get_order_statistics.amount_by_currency` 为 `[{currency, order_count, total_amount}]`，**绝不跨币种求和**（后端 `GROUP BY currency`）；工具显式置 `currency_isolation=true`，且**不**输出跨币种合并的 `total_amount`。
+- **分页 / 上限**：`list_low_stock_items` 分页（`offset`/`page_size`，`page_size` ≤100）；`total`（`low_stock_count`）为权威计数，后端每次查询最多返回 `sample_cap=20` 条样例，`truncated=true` 表示还有更多（可继续分页浏览样例）。复用工具的订单时间窗仍 **≤15 天**（`list_orders` 后端 422 强制）。
+- **未设阈值 / 缺失不误判**：低库存沿用 `services/low_stock.py` 口径（店铺默认 `""` + SKU 覆盖；`available<=threshold` 判低；未设阈值→不判低；`available` 缺失≠0→不判低），MCP 原样透传后端口径，不重复实现。
+- **默认脱敏 / 不泄 Secret**：统计仅业务聚合，无买家明文 PII / token / secret / 加密字段；MCP 边界 `_redact` 递归剔除 `organization_id`/`user_id`/`device_id` 等内部标识。
+
+### 17.3 安全与隔离（验收相关）
+
+- **无 org 参数**：4 个统计工具 schema 断言不含 `org/organization_id/org_id/user_id/device_id`；org 由后端依用户 JWT 的 `sub` 实时解析（SEC-1），Agent 传入的 org 一律无效。
+- **多组织无活动组织** → `org_required(409)`（不随便选 org，须在 DSH/Web 显式切换）。
+- **无权限（禁用成员 / 非成员）** → `403 forbidden`（后端 SEC-1 实时成员校验，不发起统计查询）。
+- **跨租户 store 正确拒绝**：给定 `store_id` 时，MCP 边界先经后端只读 `GET /api/v1/stores`（按用户 org 过滤）做**店铺归属预校验**，非本 org / 不存在 → `403 forbidden`，**不发起任何统计查询、不泄露跨租户聚合**；后端统计本身亦按 `organization_id` 过滤（双重保障）。
+- **不暴露任意 SQL/HTTP**：工具为固定路径只读 GET，无 `sql/http/url/body/query/scope` 参数；注册表经断言无 write/execute/sql/shell/http 类工具。
+- **受控只读同步**：复用 §16 `trigger_sync`（仅 products/orders/inventory；平台只读；默认不等待、返回 task_id；去重；不能触发任意 task）。
+
+### 17.4 自动化测试（真实运行）
+
+| 测试 | 命令（工作目录 `mcp/`） | 结果 |
+|---|---|---|
+| 统计工具契约（Fake 内部 API + Fake 身份端点） | `mcp\.venv\Scripts\python.exe tests\verify_stats_tools.py` | **26/26 PASS** |
+| 业务工具契约（回归，含 6 只读业务） | `mcp\.venv\Scripts\python.exe tests\verify_biz_tools.py` | **23/23 PASS** |
+| 同步工具契约（回归，含 trigger 默认不等待 + wait=true） | `mcp\.venv\Scripts\python.exe tests\verify_sync_tools.py` | **20/20 PASS** |
+| 身份解析器（回归） | `mcp\.venv\Scripts\python.exe tests\verify_identity_resolver.py` | **10/10 PASS** |
+| **真实后端 + 真实 MCP 端到端（含统计/跨租户）** | `mcp\verify_integration.ps1`（→ `tests/verify_identity_integration.py`） | **40/40 PASS** |
+
+> 实测节选（真实后端，Mock 平台 + SQLite）：触发 products 只读同步后 `get_product_statistics(store 101).total=3`、
+> `get_store_overview(store 101).products.total=3 / data_source=local-mirror / last_sync_at=…`；
+> A 访问 B 的 store 201 统计 → **403 forbidden**，B 访问 A 的 store 101 → **403 forbidden**（双向 org 隔离）；
+> `get_order_statistics` 返回 `currency_isolation=true` 且 `amount_by_currency` 为按币种列表（不跨币种求和）。
 > **真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
 
 

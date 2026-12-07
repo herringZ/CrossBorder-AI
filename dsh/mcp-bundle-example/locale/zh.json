@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH MCP 客户端示例（CrossBorder AI）",
-    "description": "以设备凭证为用户级身份，挂载 CrossBorder AI 远程 MCP server 的 MCP 客户端；工具以 mcp__<serverName>__<tool> 暴露（system_ping + 只读业务工具 list_stores/list_products/get_product/list_orders/get_order/get_inventory）。org 由服务端按登录用户解析，工具无 org/user_id 参数。",
+    "description": "以设备凭证为用户级身份，挂载 CrossBorder AI 远程 MCP server 的 MCP 客户端；工具以 mcp__<serverName>__<tool> 暴露（system_ping + 只读业务工具 list_stores/list_products/get_product/list_orders/get_order/get_inventory + 业务统计 get_store_overview/get_product_statistics/get_order_statistics/list_low_stock_items + 同步 list_sync_tasks/get_sync_task/trigger_sync）。org 由服务端按登录用户解析，工具无 org/user_id 参数。",
     "detail": "docs/DETAIL.md"
   }
 }

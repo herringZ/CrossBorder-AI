@@ -351,6 +351,55 @@ class BizApiClient:
         )
 
     # ------------------------------------------------------------------
+    # P2.9-08 业务统计（只读 GET /api/v1/stats/*；Web 与 MCP 共用 Service 层）
+    # ------------------------------------------------------------------
+    async def stats_overview(
+        self, *, store_id: int | None = None, request_id: str | None = None
+    ) -> Any:
+        """总览聚合（商品/SKU/订单/低库存/同步）。org 由后端按用户 JWT 解析。"""
+        return await self._get(
+            "/api/v1/stats/overview", {"store_id": store_id}, request_id=request_id
+        )
+
+    async def stats_products(
+        self, *, store_id: int | None = None, request_id: str | None = None
+    ) -> Any:
+        """商品统计（total/active/soft_deleted/by_status）。"""
+        return await self._get(
+            "/api/v1/stats/products", {"store_id": store_id}, request_id=request_id
+        )
+
+    async def stats_orders(
+        self, *, store_id: int | None = None, request_id: str | None = None
+    ) -> Any:
+        """订单统计（total/status_distribution/amount_by_currency —— 金额按币种隔离）。"""
+        return await self._get(
+            "/api/v1/stats/orders", {"store_id": store_id}, request_id=request_id
+        )
+
+    async def stats_low_stock(
+        self, *, store_id: int | None = None, request_id: str | None = None
+    ) -> Any:
+        """低库存统计（low_stock_count/evaluated/no_threshold/no_available/samples）。"""
+        return await self._get(
+            "/api/v1/stats/inventory/low-stock", {"store_id": store_id}, request_id=request_id
+        )
+
+    async def stats_sync(
+        self,
+        *,
+        store_id: int | None = None,
+        recent_limit: int = 10,
+        request_id: str | None = None,
+    ) -> Any:
+        """同步任务统计（total_jobs/by_status/failure_count/last_success_at/recent）。"""
+        return await self._get(
+            "/api/v1/stats/sync",
+            {"store_id": store_id, "recent_limit": recent_limit},
+            request_id=request_id,
+        )
+
+    # ------------------------------------------------------------------
     # 只读同步任务（P2.8-06）：查询（只读 GET）+ 受控触发（只读同步，POST）
     # ------------------------------------------------------------------
     async def list_sync_tasks(
@@ -374,18 +423,23 @@ class BizApiClient:
         resource: str,
         *,
         job_type: str = "incremental",
+        wait: bool = False,
         request_id: str | None = None,
     ) -> Any:
         """受控触发一次**只读**同步（从平台拉取 → 本地镜像）。
 
-        仅创建并立即执行一个「只读同步」任务；后端再校验：store 属于当前 org、
-        用户角色为 owner/admin/operator、能力门控通过。平台侧永远只读（不写 Shopee）。
+        仅创建「只读同步」任务；后端再校验：store 属于当前 org、用户角色
+        owner/admin/operator、能力门控通过。平台侧永远只读（不写 Shopee）。
+
+        ``wait=False``（默认）：**不等待**——仅创建任务（run_immediately=false），
+        立即返回任务句柄（``task_id``/``job_ref``），由调度器/Worker 异步执行。
+        ``wait=True``：兼容 P2.8 的同步执行语义（run_immediately=true，等待本次执行结果）。
         """
         body = {
             "store_id": int(store_id),
             "resources": [resource],
             "job_type": job_type,
-            "run_immediately": True,
+            "run_immediately": bool(wait),
         }
         return await self._post("/api/v1/sync/jobs", body, request_id=request_id)
 

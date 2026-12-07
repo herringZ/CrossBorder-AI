@@ -194,7 +194,7 @@ async def _run_checks(mcp_url: str) -> None:
               f"data.item_id={(gi.get('data') or {}).get('item_id')}")
 
         # ---- P2.8-06: 同步查询按用户 org + 受控只读同步触发 ----
-        trig = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_A, "resource": "products"}))
+        trig = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_A, "resource": "products", "wait": True}))
         raw_all.append(json.dumps(trig, ensure_ascii=False))
         titems = (trig.get("data") or {}).get("items") or []
         ajob = titems[0] if titems else {}
@@ -217,6 +217,41 @@ async def _run_checks(mcp_url: str) -> None:
         check("SYNC get_sync_task ok + 输出无 organization_id",
               gt.get("ok") is True and (gt.get("data") or {}).get("id") == jobs["a"]
               and "organization_id" not in json.dumps(gt), f"id={(gt.get('data') or {}).get('id')}")
+
+        # ---- P2.9-08: 业务统计（真实后端本地镜像；产品已同步）+ 跨租户拒绝 ----
+        ov = _parse_tool_result(await session.call_tool("get_store_overview", {"store_id": STORE_A}))
+        raw_all.append(json.dumps(ov, ensure_ascii=False))
+        ovd = ov.get("data") or {}
+        check("STATS A get_store_overview ok + data_source/last_sync_at + products synced",
+              ov.get("ok") is True and ovd.get("data_source") == "local-mirror"
+              and "last_sync_at" in ovd and (ovd.get("products") or {}).get("total") == 3,
+              f"products.total={(ovd.get('products') or {}).get('total')} source={ovd.get('data_source')}")
+
+        prs = _parse_tool_result(await session.call_tool("get_product_statistics", {"store_id": STORE_A}))
+        raw_all.append(json.dumps(prs, ensure_ascii=False))
+        prd = prs.get("data") or {}
+        check("STATS A get_product_statistics ok (total=3 synced products)",
+              prs.get("ok") is True and prd.get("total") == 3, f"total={prd.get('total')}")
+
+        ors = _parse_tool_result(await session.call_tool("get_order_statistics", {"store_id": STORE_A}))
+        raw_all.append(json.dumps(ors, ensure_ascii=False))
+        ord_ = ors.get("data") or {}
+        check("STATS A get_order_statistics ok + currency_isolation + amount_by_currency list",
+              ors.get("ok") is True and ord_.get("currency_isolation") is True
+              and isinstance(ord_.get("amount_by_currency"), list), f"abc={ord_.get('amount_by_currency')}")
+
+        lss = _parse_tool_result(await session.call_tool("list_low_stock_items", {"store_id": STORE_A, "page_size": 5}))
+        raw_all.append(json.dumps(lss, ensure_ascii=False))
+        lsd = lss.get("data") or {}
+        check("STATS A list_low_stock_items ok (paged, total int)",
+              lss.get("ok") is True and isinstance((lsd.get("page") or {}).get("total"), int),
+              f"page={lsd.get('page')}")
+
+        xov = _parse_tool_result(await session.call_tool("get_store_overview", {"store_id": STORE_B}))
+        raw_all.append(json.dumps(xov, ensure_ascii=False))
+        check("STATS A 跨租户 store 201 -> 403 forbidden（org 隔离）",
+              xov.get("ok") is False and (xov.get("error") or {}).get("code") == "forbidden",
+              f"err={xov.get('error')}")
 
         ct = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_B, "resource": "products"}))
         raw_all.append(json.dumps(ct, ensure_ascii=False))
@@ -254,7 +289,7 @@ async def _run_checks(mcp_url: str) -> None:
               f"ids={ids}")
 
         # P2.8-06: B 触发本 org 只读同步，并验证 sync 查询按 org 隔离（看不到 A 的任务）
-        trig = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_B, "resource": "products"}))
+        trig = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_B, "resource": "products", "wait": True}))
         raw_all.append(json.dumps(trig, ensure_ascii=False))
         titems = (trig.get("data") or {}).get("items") or []
         bjob = titems[0] if titems else {}
@@ -270,6 +305,19 @@ async def _run_checks(mcp_url: str) -> None:
         check("SYNC B list_sync_tasks 仅见本 org(store 201) 任务，看不到 A 的任务",
               lst.get("ok") is True and b_stores <= {STORE_B} and jobs.get("a") not in b_ids,
               f"ids={b_ids} stores={sorted(x for x in b_stores if x is not None)}")
+
+        # ---- P2.9-08: B 统计按本 org（store 201 已同步）+ 跨租户拒绝 ----
+        bps = _parse_tool_result(await session.call_tool("get_product_statistics", {"store_id": STORE_B}))
+        raw_all.append(json.dumps(bps, ensure_ascii=False))
+        bpd = bps.get("data") or {}
+        check("STATS B get_product_statistics ok (total=3 in org B, isolated)",
+              bps.get("ok") is True and bpd.get("total") == 3, f"total={bpd.get('total')}")
+
+        bx = _parse_tool_result(await session.call_tool("get_store_overview", {"store_id": STORE_A}))
+        raw_all.append(json.dumps(bx, ensure_ascii=False))
+        check("STATS B 跨租户 store 101 -> 403 forbidden（org 隔离）",
+              bx.get("ok") is False and (bx.get("error") or {}).get("code") == "forbidden",
+              f"err={bx.get('error')}")
 
     await _with_session(mcp_url, DEVICE_SECRET_B, body_b)
 
@@ -311,7 +359,7 @@ async def _run_checks(mcp_url: str) -> None:
               body.get("ok") is False and (body.get("error") or {}).get("code") == "capability_not_supported"
               and (body.get("error") or {}).get("http_status") == 403, f"err={body.get('error')}")
         # P2.8-06: 空 scope 店铺触发同步 -> 任务 FAILED（能力门控 fail-closed，不误报成功）
-        tj = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_C, "resource": "products"}))
+        tj = _parse_tool_result(await session.call_tool("trigger_sync", {"store_id": STORE_C, "resource": "products", "wait": True}))
         raw_all.append(json.dumps(tj, ensure_ascii=False))
         tj_items = (tj.get("data") or {}).get("items") or []
         tjob = tj_items[0] if tj_items else {}

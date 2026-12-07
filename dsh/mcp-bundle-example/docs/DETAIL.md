@@ -22,7 +22,7 @@
 - 无/失效/撤销设备凭证 -> fail-closed（HTTP 401 或结构化工具错误），无匿名/固定 org 回退。
 - 设备凭证/用户 JWT 不写日志、不返回 Agent；工具输出剔除 `organization_id`/`user_id` 等内部标识。
 
-## 暴露的工具（P2.6-006）
+## 暴露的工具（P2.6-006 + P2.8-06 + P2.9-08）
 
 | 工具（DSH 名） | 说明 | 只读 |
 |---|---|---|
@@ -33,6 +33,13 @@
 | `mcp__demo__list_orders` | 订单列表（时间窗 ≤15 天，PII 脱敏） | ✅ |
 | `mcp__demo__get_order` | 订单详情（买家 PII 默认脱敏） | ✅ |
 | `mcp__demo__get_inventory` | 库存详情（可按 model_id） | ✅ |
+| `mcp__demo__get_store_overview` | 店铺/组织总览聚合（来源+最后同步；P2.9-08） | ✅ |
+| `mcp__demo__get_product_statistics` | 商品统计（总数/在架/软删/按状态；P2.9-08） | ✅ |
+| `mcp__demo__get_order_statistics` | 订单统计（状态分布；金额按币种隔离；P2.9-08） | ✅ |
+| `mcp__demo__list_low_stock_items` | 低库存商品列表（分页；阈值店铺默认+SKU 覆盖；P2.9-08） | ✅ |
+| `mcp__demo__list_sync_tasks` | 本 org 同步任务列表（P2.8-06） | ✅ |
+| `mcp__demo__get_sync_task` | 同步任务详情（P2.8-06） | ✅ |
+| `mcp__demo__trigger_sync` | 受控**只读**同步触发（仅 products/orders/inventory；默认不等待、返回 task_id；P2.8-06/P2.9-08） | ✅（只读同步） |
 
 > 无任何写工具 / 通用 execute / SQL / 任意 HTTP 绕过。
 
@@ -43,7 +50,7 @@
    （E2 兑换设备凭证，保存到 `%USERPROFILE%\.crossborder\device-credential`，打印 active_org/orgs）。
 3. 设置 `$env:CROSSBORDER_DEVICE_CREDENTIAL`（读取上面文件）。
 4. 启动 MCP Server（`$env:BIZ_API_BASE_URL` 指向后端；见 `README.md`）并安装本 bundle。
-5. 新会话调用 `mcp__demo__system_ping`（`version=0.3.0`）与 `mcp__demo__list_stores`（仅本 org 店铺）。
+5. 新会话调用 `mcp__demo__system_ping`（`version=0.5.0`）与 `mcp__demo__list_stores`（仅本 org 店铺）；统计工具见上表。
 6. 健康检查：`pwsh -File dsh\health-check.ps1`（MCP /health + 后端 /health/live + 设备凭证 /identity/me）。
 
 > MOCK / NOT VERIFIED：业务演示依赖后端 Mock 平台客户端与种子数据；真实 Shopee / MySQL8 / Redis 未验证。

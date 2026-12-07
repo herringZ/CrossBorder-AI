@@ -270,6 +270,7 @@ async def main() -> None:
               and (r.get("error") or {}).get("http_status") == 404, f"err={r.get('error')}")
 
         # 5. trigger_sync ok: POST body correct, no org/user_id, redaction
+        # P2.9-08: default 不等待（run_immediately=false），立即返回 task_id。
         before = len(server.state.requests)
         r = await biz_tools.trigger_sync(ctx=ctx, store_id=101, resource="products", job_type="incremental")
         post = [q for q in server.state.requests[before:] if q["method"] == "POST" and q["path"] == "/api/v1/sync/jobs"]
@@ -278,16 +279,25 @@ async def main() -> None:
         check("trigger_sync ok (job returned)",
               r.get("ok") is True and len(items) == 1 and items[0].get("id") == 77,
               f"ok={r.get('ok')} n={len(items)}")
-        check("trigger_sync POST body controlled {store_id,resources,job_type,run_immediately} + no org/user_id",
+        check("trigger_sync default non-waiting (run_immediately=false) + controlled body + no org/user_id",
               body.get("store_id") == 101
               and body.get("resources") == ["products"]
               and body.get("job_type") == "incremental"
-              and body.get("run_immediately") is True
+              and body.get("run_immediately") is False
               and not ({"org", "organization_id", "org_id", "user_id", "device_id"} & set(body)),
               f"body={body}")
         check("trigger_sync output redacts internal ids",
               not _contains_forbidden_key(r.get("data")) and "idempotency_key" not in json.dumps(r),
               f"forbidden={_contains_forbidden_key(r.get('data'))}")
+
+        # 5b. trigger_sync wait=true -> synchronous execution (run_immediately=true)
+        before = len(server.state.requests)
+        r = await biz_tools.trigger_sync(ctx=ctx, store_id=101, resource="orders", wait=True)
+        post = [q for q in server.state.requests[before:] if q["method"] == "POST" and q["path"] == "/api/v1/sync/jobs"]
+        body = post[-1]["body"] if post else {}
+        check("trigger_sync wait=true -> run_immediately=true (legacy sync)",
+              r.get("ok") is True and body.get("run_immediately") is True
+              and body.get("resources") == ["orders"], f"body={body}")
 
         # 6. trigger_sync cross-tenant store -> 403 forbidden (backend enforced)
         r = await biz_tools.trigger_sync(ctx=ctx, store_id=403, resource="products")

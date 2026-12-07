@@ -37,6 +37,7 @@ P2.7-001 身份（关键变更，见 docs/P2.7_IDENTITY.md §7）：
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Annotated, Any, Awaitable, Callable, Literal
 
 from pydantic import Field
@@ -167,6 +168,67 @@ async def _run(tool: str, ctx: Context, call: Callable[[BizApiClient], Awaitable
     return _envelope(tool=tool, request_id=client.last_request_id, data=data)
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _decorate_stats(
+    payload: Any, *, store_id: int | None, last_sync_at: str | None
+) -> dict[str, Any]:
+    """为统计结果附加「数据来源 + 最后同步」元信息（不改变后端业务聚合口径）。
+
+    * ``data_source``：``local-mirror`` —— 统计来自本地镜像（由 Shopee 只读同步写入，非平台实时）。
+    * ``last_sync_at``：该 org/店铺最近一次成功同步完成时间（来自后端 ``/stats/sync``，可为 null）。
+    * ``as_of``：本工具生成统计结果的 UTC 时间。
+    """
+    out: dict[str, Any] = {
+        "data_source": "local-mirror",
+        "data_source_note": "本地镜像（由 Shopee 只读同步写入，非平台实时）",
+        "as_of": _now_iso(),
+        "last_sync_at": last_sync_at,
+    }
+    if store_id is not None:
+        out["store_id"] = int(store_id)
+    if isinstance(payload, dict):
+        out.update(payload)
+    else:  # 正常不会发生（后端返回 dict），防御式保留原值
+        out["value"] = payload
+    return out
+
+
+async def _ensure_store_owned(client: BizApiClient, store_id: int | None) -> None:
+    """MCP 边界纵深防御：给定 store_id 时必须属于当前用户组织，否则 403（fail-closed）。
+
+    复用后端只读 ``GET /api/v1/stores``（已按用户 org 过滤）；跨租户/不存在 ->
+    ``BizApiError(403 forbidden)``，**不发起统计查询、不泄露任何跨租户聚合**。
+    组织仍由后端依用户 JWT 解析（工具无 org 参数）。
+    """
+    if store_id is None:
+        return
+    stores = await client.list_stores()
+    items = stores.get("items") if isinstance(stores, dict) else None
+    ids = {
+        int(s["id"])
+        for s in (items or [])
+        if isinstance(s, dict) and s.get("id") is not None
+    }
+    if int(store_id) not in ids:
+        raise BizApiError(
+            "forbidden",
+            "店铺不存在或不属于当前用户组织（跨租户已拒绝）",
+            http_status=403,
+        )
+
+
+async def _stats_last_sync(client: BizApiClient, store_id: int | None) -> str | None:
+    """读取最近一次成功同步时间（只读；用于统计结果新鲜度标注）。"""
+    sync = await client.stats_sync(store_id=store_id, recent_limit=1)
+    if isinstance(sync, dict):
+        val = sync.get("last_success_at")
+        return val if isinstance(val, str) else None
+    return None
+
+
 # ---------------------------------------------------------------------------
 # 工具实现（只读）
 # ---------------------------------------------------------------------------
@@ -281,6 +343,137 @@ async def get_inventory(
 
 
 # ---------------------------------------------------------------------------
+# P2.9-08 业务统计（只读；复用后端 /api/v1/stats/* Service 层，不在 MCP 复制业务逻辑）
+# ---------------------------------------------------------------------------
+async def get_store_overview(
+    ctx: Context,
+    store_id: Annotated[
+        int | None,
+        Field(
+            description=(
+                "Optional store id (server-enforced ownership). Omit for an org-wide overview "
+                "over all stores in the user's organization."
+            ),
+            ge=1,
+        ),
+    ] = None,
+) -> dict:
+    """Store/org overview aggregates: products, SKUs, orders, low-stock, sync (read-only).
+
+    Reads the local mirror via the shared business stats Service (never the platform directly).
+    Returns ``{data_source, last_sync_at, as_of, store_id?, products, skus, orders, inventory, sync}``.
+    No org/user_id parameter (org resolved server-side); internal ids redacted.
+    """
+    async def call(client: BizApiClient) -> Any:
+        await _ensure_store_owned(client, store_id)
+        data = await client.stats_overview(store_id=store_id)
+        last_sync = (
+            ((data or {}).get("sync") or {}).get("last_success_at")
+            if isinstance(data, dict)
+            else None
+        )
+        return _decorate_stats(data, store_id=store_id, last_sync_at=last_sync)
+
+    return await _run("get_store_overview", ctx, call)
+
+
+async def get_product_statistics(
+    ctx: Context,
+    store_id: Annotated[
+        int | None,
+        Field(description="Optional store id (server-enforced ownership). Omit for org-wide.", ge=1),
+    ] = None,
+) -> dict:
+    """Product statistics from the local mirror (read-only).
+
+    Returns ``{data_source, last_sync_at, as_of, total, active, soft_deleted, by_status}``.
+    Counts are org-scoped (server-side); no org parameter; internal ids redacted.
+    """
+    async def call(client: BizApiClient) -> Any:
+        await _ensure_store_owned(client, store_id)
+        data = await client.stats_products(store_id=store_id)
+        last_sync = await _stats_last_sync(client, store_id)
+        return _decorate_stats(data, store_id=store_id, last_sync_at=last_sync)
+
+    return await _run("get_product_statistics", ctx, call)
+
+
+async def get_order_statistics(
+    ctx: Context,
+    store_id: Annotated[
+        int | None,
+        Field(description="Optional store id (server-enforced ownership). Omit for org-wide.", ge=1),
+    ] = None,
+) -> dict:
+    """Order statistics from the local mirror (read-only).
+
+    Returns ``{data_source, last_sync_at, as_of, total, status_distribution, amount_by_currency}``.
+    ``amount_by_currency`` is a **per-currency** breakdown — amounts are NEVER summed across
+    currencies (``currency_isolation=true``). Counts are org-scoped; no org parameter.
+    """
+    async def call(client: BizApiClient) -> Any:
+        await _ensure_store_owned(client, store_id)
+        data = await client.stats_orders(store_id=store_id)
+        last_sync = await _stats_last_sync(client, store_id)
+        decorated = _decorate_stats(data, store_id=store_id, last_sync_at=last_sync)
+        # 显式标注：金额按币种隔离，绝不跨币种合并求和。
+        decorated["currency_isolation"] = True
+        return decorated
+
+    return await _run("get_order_statistics", ctx, call)
+
+
+async def list_low_stock_items(
+    ctx: Context,
+    store_id: Annotated[
+        int | None,
+        Field(description="Optional store id (server-enforced ownership). Omit for org-wide.", ge=1),
+    ] = None,
+    offset: Annotated[int, Field(description="Pagination offset (>=0).", ge=0)] = 0,
+    page_size: Annotated[
+        int, Field(description="Page size (1..100).", ge=1, le=MAX_PAGE_SIZE)
+    ] = DEFAULT_PAGE_SIZE,
+) -> dict:
+    """List low-stock items from the local mirror (read-only, paginated).
+
+    Uses the shared low-stock stats (threshold: store default + SKU override; unset/missing are
+    NOT falsely flagged) and paginates its item samples. Returns
+    ``{items, page{offset,page_size,total,returned,sample_size,truncated,sample_cap}, counts,
+    data_source, last_sync_at, as_of}``. ``total`` (low_stock_count) is authoritative; the backend
+    exposes up to ``sample_cap`` item samples per query (``truncated=true`` when more exist).
+    No org/user_id parameter; internal ids redacted.
+    """
+    async def call(client: BizApiClient) -> Any:
+        await _ensure_store_owned(client, store_id)
+        data = await client.stats_low_stock(store_id=store_id)
+        last_sync = await _stats_last_sync(client, store_id)
+        body = data if isinstance(data, dict) else {}
+        samples = list(body.get("samples") or [])
+        total = int(body.get("low_stock_count") or 0)
+        page_items = samples[int(offset): int(offset) + int(page_size)]
+        payload = {
+            "items": page_items,
+            "page": {
+                "offset": int(offset),
+                "page_size": int(page_size),
+                "total": total,
+                "returned": len(page_items),
+                "sample_size": len(samples),
+                "truncated": total > len(samples),
+                "sample_cap": 20,
+            },
+            "counts": {
+                "evaluated_count": body.get("evaluated_count"),
+                "no_threshold_count": body.get("no_threshold_count"),
+                "no_available_count": body.get("no_available_count"),
+            },
+        }
+        return _decorate_stats(payload, store_id=store_id, last_sync_at=last_sync)
+
+    return await _run("list_low_stock_items", ctx, call)
+
+
+# ---------------------------------------------------------------------------
 # 只读同步任务（P2.8-06）：查询（只读）+ 受控只读同步触发
 # ---------------------------------------------------------------------------
 async def list_sync_tasks(
@@ -323,18 +516,29 @@ async def trigger_sync(
         Literal["incremental", "full"],
         Field(description="Sync type: incremental (cursor) or full."),
     ] = "incremental",
+    wait: Annotated[
+        bool,
+        Field(
+            description=(
+                "Default false: do NOT wait — create the task and immediately return its task_id "
+                "(job_ref) for async execution. true: run synchronously and return the final result "
+                "(legacy P2.8 behavior)."
+            )
+        ),
+    ] = False,
 ) -> dict:
     """Trigger one CONTROLLED read-only sync (pull from platform -> local mirror).
 
     Only the three read-only catalog resources are allowed (products/orders/inventory); the
     platform is never written to. The backend (re-)validates: store belongs to the user's org,
-    role is owner/admin/operator, and capability gating passes. No org/user_id parameter;
-    no arbitrary SQL/HTTP is exposed.
+    role is owner/admin/operator, and capability gating passes; duplicate in-flight tasks are
+    de-duplicated (returns the existing task). Returns the task handle immediately (no wait) by
+    default. No org/user_id parameter; no arbitrary SQL/HTTP; cannot trigger an arbitrary task id.
     """
     return await _run(
         "trigger_sync",
         ctx,
-        lambda c: c.trigger_sync(store_id, resource, job_type=job_type),
+        lambda c: c.trigger_sync(store_id, resource, job_type=job_type, wait=wait),
     )
 
 
@@ -378,6 +582,34 @@ TOOL_SPECS: list[tuple[Callable[..., Awaitable[dict]], str, str]] = [
         "ownership; no token/secret.",
     ),
     (
+        get_store_overview,
+        "get_store_overview",
+        "Store/org overview aggregates (read-only): products/SKUs/orders/low-stock/sync from the "
+        "local mirror (built by read-only Shopee sync). Returns data_source + last_sync_at; optional "
+        "store_id is ownership-checked server-side. No org/user_id parameter; internal ids redacted.",
+    ),
+    (
+        get_product_statistics,
+        "get_product_statistics",
+        "Product statistics (read-only): total/active/soft_deleted/by_status from the local mirror. "
+        "Org-scoped server-side; returns data_source + last_sync_at. No org/user_id parameter; "
+        "internal ids redacted.",
+    ),
+    (
+        get_order_statistics,
+        "get_order_statistics",
+        "Order statistics (read-only): total/status_distribution and amount_by_currency. Amounts are "
+        "per-currency and NEVER summed across currencies (currency_isolation=true). Returns "
+        "data_source + last_sync_at. No org/user_id parameter; internal ids redacted.",
+    ),
+    (
+        list_low_stock_items,
+        "list_low_stock_items",
+        "List low-stock items (read-only, paginated) using the shared low-stock thresholds (store "
+        "default + SKU override; unset/missing not falsely flagged). Returns items/page/counts + "
+        "data_source + last_sync_at. No org/user_id parameter; internal ids redacted.",
+    ),
+    (
         list_sync_tasks,
         "list_sync_tasks",
         "List sync tasks of the authenticated user's organization (read-only). Org resolved server-side "
@@ -394,8 +626,10 @@ TOOL_SPECS: list[tuple[Callable[..., Awaitable[dict]], str, str]] = [
         trigger_sync,
         "trigger_sync",
         "CONTROLLED read-only sync trigger (products|orders|inventory only; platform never written). "
-        "Server re-validates store ownership, operator role and capability gating. No org/user_id "
-        "parameter; no arbitrary SQL/HTTP exposed.",
+        "Server re-validates store ownership, operator role and capability gating; duplicate in-flight "
+        "tasks are de-duplicated. By default does NOT wait and returns the task_id (job_ref) immediately; "
+        "wait=true runs synchronously. No org/user_id parameter; no arbitrary SQL/HTTP; cannot trigger "
+        "an arbitrary task id.",
     ),
 ]
 
@@ -413,6 +647,10 @@ __all__ = [
     "list_orders",
     "get_order",
     "get_inventory",
+    "get_store_overview",
+    "get_product_statistics",
+    "get_order_statistics",
+    "list_low_stock_items",
     "list_sync_tasks",
     "get_sync_task",
     "trigger_sync",

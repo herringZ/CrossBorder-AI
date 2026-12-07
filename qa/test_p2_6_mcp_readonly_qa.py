@@ -34,6 +34,11 @@ BIZ_TOOL_NAMES = {
     "list_sync_tasks",
     "get_sync_task",
     "trigger_sync",
+    # P2.9-08：只读业务统计工具（薄封装后端 /api/v1/stats，无 DB 直连/无写）
+    "get_store_overview",
+    "get_product_statistics",
+    "get_order_statistics",
+    "list_low_stock_items",
 }
 ORG_PARAM_NAMES = {"org", "org_id", "organization_id"}
 
@@ -66,7 +71,14 @@ def test_biz_client_methods_all_readonly() -> None:
                 and n.name == "BizApiClient"), None)
     assert cls is not None, "未找到 BizApiClient 类"
     method_names = [n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    allowed = {"__init__", "_get", "_post", "_error_from_response"} | BIZ_TOOL_NAMES
+    stats_client_methods = {
+        "stats_overview", "stats_products", "stats_orders", "stats_low_stock", "stats_sync",
+    }
+    allowed = (
+        {"__init__", "_get", "_post", "_error_from_response"}
+        | BIZ_TOOL_NAMES
+        | stats_client_methods
+    )
     unexpected = [m for m in method_names if m not in allowed]
     assert not unexpected, f"BizApiClient 出现非只读方法: {unexpected}"
     for m in method_names:
@@ -138,6 +150,8 @@ def test_tool_specs_readonly_and_controlled_sync() -> None:
         "list_stores", "list_products", "get_product",
         "list_orders", "get_order", "get_inventory",
         "list_sync_tasks", "get_sync_task",
+        "get_store_overview", "get_product_statistics",
+        "get_order_statistics", "list_low_stock_items",
     }
     controlled = {"trigger_sync"}  # 受控只读同步触发（固定 POST，无平台写）
     assert readonly | controlled == BIZ_TOOL_NAMES

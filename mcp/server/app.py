@@ -38,7 +38,7 @@ from .auth import McpAuthASGI
 from .biz_tools import register_biz_tools
 
 SERVICE_NAME = "crossborder-ai-mcp"
-SERVER_VERSION = "0.4.0"
+SERVER_VERSION = "0.5.0"
 PROTOCOL = "mcp-streamable-http"
 STARTED_AT = time.time()
 
@@ -55,11 +55,15 @@ mcp = MCPServer(
         "confirm connectivity and version. Read-only business tools (list_stores, list_products, "
         "get_product, list_orders, get_order, get_inventory) run AS THE AUTHENTICATED USER: the "
         "device credential supplied by the client is exchanged server-side for a short-lived user "
-        "JWT, and the backend resolves the organization from that user identity. Sync tools "
+        "JWT, and the backend resolves the organization from that user identity. Read-only business "
+        "statistics (get_store_overview, get_product_statistics, get_order_statistics, "
+        "list_low_stock_items) come from the local mirror and return data_source + last_sync_at; "
+        "order amounts are reported per-currency (never summed across currencies). Sync tools "
         "(list_sync_tasks, get_sync_task) query sync tasks of the user's organization; trigger_sync "
         "is a CONTROLLED read-only sync trigger limited to products/orders/inventory (the platform is "
-        "never written to). No org/user_id parameter is accepted or exposed. Invalid/revoked device "
-        "credentials are rejected (fail-closed). All business tools are read-only."
+        "never written to) that by default returns the task_id immediately without waiting. No "
+        "org/user_id parameter is accepted or exposed. Invalid/revoked device credentials are "
+        "rejected (fail-closed). All business tools are read-only."
     ),
 )
 
