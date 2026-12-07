@@ -133,6 +133,28 @@ npm run preview  # 预览 dist 产物
 
 ## 八、未实现 / 后续
 
-- 占位页（商品/订单/Agent 任务/审批/设置）待后续阶段接入真实功能。
+- 占位页（Agent 任务/审批）待后续阶段接入真实功能。
 - 未接入真实鉴权（登录/激活为交互演示）。
 - 未做响应式深度适配与国际化（仅 zhCN）。
+
+---
+
+## 九、P2.7-004 Web 业务工作台（增量扩展）
+
+在既有工程上**增量扩展**了 Web 业务工作台，未重建项目、未新增依赖。详见 [`docs/P2.7_WEB_WORKBENCH.md`](../docs/P2.7_WEB_WORKBENCH.md)。
+
+新增/扩展页面：
+
+- 登录 `/login`（Mock 演示）、邀请制注册 `/register`。
+- 账号与组织 `/account`：个人资料 · 多组织列表与切换 · 成员角色 · 数据接入（Mock/Demo 后端）。
+- 店铺管理 `/stores`：列表 / 新增（平台·类型 Local|CB·ShopID·站点）/ **凭证安全输入** / 测试连接 / 授权状态 / 更新 / 解绑 / 详情。
+- 商品 `/products`、订单 `/orders`（≤15 天、PII 脱敏）、库存 `/inventory`：**只读**列表 / 搜索 / 筛选 / 分页 / 详情。
+
+设计与安全要点：
+
+- 统一 Loading / Empty / Error / 无权限（403）状态；顶栏常驻**组织切换**与**数据源/Mock 标识**。
+- **Mock 数据显式标识**（`Mock 数据（演示）`）；数据源集中在 `src/data/workbenchMock.ts`。
+- **禁止明文 Secret 入 LocalStorage / 日志**：令牌仅存内存；凭证仅 `Input.Password` 用于测试连接，不保存、不发送、不落日志。
+- 组织切换后各数据页按 `activeOrgRef/orgEpoch` 自动刷新，体现多租户隔离与角色权限差异。
+
+真实鉴权、邀请码核销、成员管理写、店铺真实 OAuth、真实 Shopee 数据等属 **NOT VERIFIED**（见工作台文档 §10）。

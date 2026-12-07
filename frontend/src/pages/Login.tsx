@@ -1,73 +1,32 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Card,
-  Checkbox,
-  Divider,
-  Form,
-  Input,
-  Space,
-  Tabs,
-  Typography,
-  message,
-} from 'antd';
-import { ApartmentOutlined, LockOutlined, MailOutlined, UserOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Checkbox, Divider, Form, Input, Typography, message } from 'antd';
+import { ApartmentOutlined, ExperimentOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
+import { useSession } from '../context/SessionContext';
 
-/** 登录原型：账号密码 / 企业 SSO 两种入口，仅为界面演示，不含真实鉴权。 */
+/**
+ * 登录页（P2.7-004 工作台）。
+ *
+ * ⚠️ Mock 演示登录：不含真实鉴权。真实鉴权（邀请制注册 / 组织成员）由后端实现；
+ * 本页仅演示登录交互，任意合法邮箱 + 密码即可进入工作台（Mock 会话，仅内存）。
+ */
 export default function Login() {
   const navigate = useNavigate();
+  const { login } = useSession();
   const [loading, setLoading] = useState(false);
 
-  const submit = () => {
+  const submit = async (values: { email: string; password: string }) => {
     setLoading(true);
-    message.loading({ content: '原型登录中…', key: 'login' });
-    setTimeout(() => {
-      setLoading(false);
-      message.success({ content: '原型登录成功，进入工作台', key: 'login' });
+    try {
+      await login(values.email, values.password);
+      message.success('Mock 登录成功，进入工作台');
       navigate('/overview');
-    }, 500);
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '登录失败');
+    } finally {
+      setLoading(false);
+    }
   };
-
-  const accountForm = (
-    <Form layout="vertical" onFinish={submit} requiredMark={false}>
-      <Form.Item
-        label="工作邮箱"
-        name="email"
-        rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}
-      >
-        <Input prefix={<MailOutlined />} placeholder="you@company.com" size="large" />
-      </Form.Item>
-      <Form.Item
-        label="密码"
-        name="password"
-        rules={[{ required: true, message: '请输入密码' }]}
-      >
-        <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" size="large" />
-      </Form.Item>
-      <Form.Item>
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-          <Checkbox>记住我</Checkbox>
-          <a>忘记密码？</a>
-        </div>
-      </Form.Item>
-      <Button type="primary" htmlType="submit" size="large" block loading={loading}>
-        登录
-      </Button>
-    </Form>
-  );
-
-  const ssoForm = (
-    <Space direction="vertical" style={{ width: '100%' }} size="middle">
-      <Typography.Text type="secondary">
-        使用企业身份提供方（SSO）登录，适用于团队统一账号管理。
-      </Typography.Text>
-      <Button size="large" block icon={<UserOutlined />} onClick={submit}>
-        企业 SSO 登录
-      </Button>
-    </Space>
-  );
 
   return (
     <div className="auth-page">
@@ -81,19 +40,40 @@ export default function Login() {
         </div>
 
         <Alert
-          type="info"
+          type="warning"
           showIcon
+          icon={<ExperimentOutlined />}
           style={{ marginBottom: 16 }}
-          message="阶段 0 原型：登录不含真实鉴权"
-          description="点击登录直接进入原型工作台；真实鉴权由后端实现。"
+          message="Mock 演示登录（不含真实鉴权）"
+          description="任意有效邮箱 + 密码即可进入工作台演示。会话令牌仅存内存，不写入 LocalStorage。"
         />
 
-        <Tabs
-          items={[
-            { key: 'account', label: '账号登录', children: accountForm },
-            { key: 'sso', label: '企业 SSO', children: ssoForm },
-          ]}
-        />
+        <Form
+          layout="vertical"
+          requiredMark={false}
+          initialValues={{ email: 'owner@starlight.example', password: 'demo1234' }}
+          onFinish={submit}
+        >
+          <Form.Item
+            label="工作邮箱"
+            name="email"
+            rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}
+          >
+            <Input prefix={<MailOutlined />} placeholder="you@company.com" size="large" />
+          </Form.Item>
+          <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
+            <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" size="large" />
+          </Form.Item>
+          <Form.Item>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <Checkbox>记住我（演示不持久化）</Checkbox>
+              <a>忘记密码？</a>
+            </div>
+          </Form.Item>
+          <Button type="primary" htmlType="submit" size="large" block loading={loading}>
+            登录
+          </Button>
+        </Form>
 
         <Divider plain style={{ margin: '12px 0' }}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -101,7 +81,7 @@ export default function Login() {
           </Typography.Text>
         </Divider>
         <div style={{ textAlign: 'center' }}>
-          <Link to="/activate">使用激活码激活组织 →</Link>
+          <Link to="/register">使用邀请码注册组织 →</Link>
         </div>
       </Card>
     </div>
