@@ -1,13 +1,22 @@
 import type {
   CredentialExpiry,
   CredentialStatus,
+  CurrencyAmount,
+  DataQualityCheck,
+  DataQualityReport,
   InventoryRow,
+  LowStockSample,
   MemberRow,
   OrderDetail,
   OrderRow,
   OrgBrief,
   ProductDetail,
   ProductRow,
+  StatLowStock,
+  StatOrderStats,
+  StatProductStats,
+  StatsOverview,
+  StatSync,
   SyncConfig,
   SyncJob,
   WorkbenchStore,
@@ -261,3 +270,176 @@ export const mockSyncJobsByOrg: Record<string, SyncJob[]> = {
     { id: 39, store_id: 2, resource: 'inventory', job_type: 'full', sync_type: 'full', status: 'failed', attempts: 3, started_at: fmt(BASE_EPOCH - 4000), finished_at: fmt(BASE_EPOCH - 3900), error: 'AuthenticationError: 凭证失效', stats: { resource: 'inventory', fetched: 0, created: 0, updated: 0, skipped: 0, pages: 0, errors: ['auth'], duration_ms: 1000 } },
   ],
 };
+
+/* ------------------------------- 业务统计 Mock（P2.9-07） ------------------------------- */
+//
+// 说明：以下聚合**仅在 Mock 模式**下用于无后端演示；生产（Live）一律调用后端
+// `/api/v1/stats/*` 真实聚合（见 src/api/stats.ts）。数据来自本文件演示集，**不是**真实业务数据。
+// 低库存阈值：真实阈值由后端「店铺默认 + SKU 覆盖」配置决定；此处用固定演示阈值。
+
+/** Mock 演示用店铺默认低库存阈值（真实阈值来自后端，不据此判定真实业务）。 */
+export const MOCK_LOW_STOCK_THRESHOLD = 10;
+
+export function mockStoreIdsForOrg(orgRef: string): number[] {
+  return (mockStoresByOrg[orgRef] || []).map((s) => s.id);
+}
+
+function scopedStoreIds(orgRef: string, storeId?: number | null): number[] {
+  const ids = mockStoreIdsForOrg(orgRef);
+  return storeId != null ? ids.filter((id) => id === storeId) : ids;
+}
+
+export function buildMockProductStats(orgRef: string, storeId?: number | null): StatProductStats {
+  const byStatus: Record<string, number> = {};
+  let total = 0;
+  for (const id of scopedStoreIds(orgRef, storeId)) {
+    for (const p of mockProductsByStore[id] || []) {
+      total += 1;
+      const st = p.item_status || 'UNKNOWN';
+      byStatus[st] = (byStatus[st] || 0) + 1;
+    }
+  }
+  // Mock 无软删除：active 即全部（软删=0）。
+  return { total, active: total, soft_deleted: 0, by_status: byStatus };
+}
+
+export function buildMockSkuStats(orgRef: string, storeId?: number | null): { total: number } {
+  // Mock 未单独建 SKU 集：按「每商品至少 1 个 SKU」演示计数。
+  return { total: buildMockProductStats(orgRef, storeId).total };
+}
+
+export function buildMockOrderStats(orgRef: string, storeId?: number | null): StatOrderStats {
+  const statusDist: Record<string, number> = {};
+  const currencyMap = new Map<string | null, { order_count: number; total_amount: number }>();
+  let total = 0;
+  for (const id of scopedStoreIds(orgRef, storeId)) {
+    for (const o of mockOrdersByStore[id] || []) {
+      total += 1;
+      const st = o.order_status || 'UNKNOWN';
+      statusDist[st] = (statusDist[st] || 0) + 1;
+      const cur = o.currency ?? null;
+      const acc = currencyMap.get(cur) || { order_count: 0, total_amount: 0 };
+      acc.order_count += 1;
+      acc.total_amount += o.total_amount || 0;
+      currencyMap.set(cur, acc);
+    }
+  }
+  const amount_by_currency: CurrencyAmount[] = Array.from(currencyMap.entries())
+    .map(([currency, v]) => ({
+      currency,
+      order_count: v.order_count,
+      total_amount: Math.round(v.total_amount * 100) / 100,
+    }))
+    .sort((a, b) => String(a.currency ?? '').localeCompare(String(b.currency ?? '')));
+  return { total, status_distribution: statusDist, amount_by_currency };
+}
+
+export function buildMockLowStockStats(orgRef: string, storeId?: number | null): StatLowStock {
+  const threshold = MOCK_LOW_STOCK_THRESHOLD;
+  let low = 0;
+  let evaluated = 0;
+  let noAvailable = 0;
+  const samples: LowStockSample[] = [];
+  for (const id of scopedStoreIds(orgRef, storeId)) {
+    for (const row of mockInventoryByStore[id] || []) {
+      if (row.available == null) {
+        noAvailable += 1;
+        continue;
+      }
+      evaluated += 1;
+      if (row.available <= threshold) {
+        low += 1;
+        if (samples.length < 20) {
+          samples.push({
+            store_id: id,
+            item_id: row.item_id,
+            model_id: row.model_id ?? null,
+            available: row.available,
+            threshold,
+          });
+        }
+      }
+    }
+  }
+  return {
+    low_stock_count: low,
+    evaluated_count: evaluated,
+    no_threshold_count: 0,
+    no_available_count: noAvailable,
+    samples,
+  };
+}
+
+export function buildMockSyncStats(orgRef: string, storeId?: number | null): StatSync {
+  const all = (mockSyncJobsByOrg[orgRef] || []).filter((j) => storeId == null || j.store_id === storeId);
+  const byStatus: Record<string, number> = {};
+  for (const j of all) byStatus[j.status] = (byStatus[j.status] || 0) + 1;
+  const successTimes = all
+    .filter((j) => j.status === 'success' || j.status === 'partial_success')
+    .map((j) => j.finished_at || '')
+    .filter((v) => Boolean(v))
+    .sort();
+  const lastSuccess = successTimes.length ? successTimes[successTimes.length - 1] : null;
+  const recent = [...all]
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 10)
+    .map((j) => ({
+      job_ref: j.job_ref ?? undefined,
+      id: j.id,
+      store_id: j.store_id,
+      resource: j.resource,
+      status: j.status,
+      started_at: j.started_at ?? null,
+      finished_at: j.finished_at ?? null,
+    }));
+  return {
+    total_jobs: all.length,
+    by_status: byStatus,
+    failure_count: byStatus['failed'] || 0,
+    last_success_at: lastSuccess,
+    recent,
+  };
+}
+
+export function buildMockOverview(orgRef: string, storeId?: number | null): StatsOverview {
+  return {
+    store_id: storeId ?? null,
+    products: buildMockProductStats(orgRef, storeId),
+    skus: buildMockSkuStats(orgRef, storeId),
+    orders: buildMockOrderStats(orgRef, storeId),
+    inventory: buildMockLowStockStats(orgRef, storeId),
+    sync: buildMockSyncStats(orgRef, storeId),
+  };
+}
+
+export function buildMockDataQuality(orgRef: string, storeId?: number | null): DataQualityReport {
+  const ids = scopedStoreIds(orgRef, storeId);
+  // 负库存 / 库存孤儿（Mock 库存由商品派生，正常为 0；仍真实计算，不写死）。
+  let negative = 0;
+  let orphanInventory = 0;
+  for (const id of ids) {
+    const productIds = new Set((mockProductsByStore[id] || []).map((p) => p.item_id));
+    for (const row of mockInventoryByStore[id] || []) {
+      if (row.available != null && row.available < 0) negative += 1;
+      if (!productIds.has(row.item_id)) orphanInventory += 1;
+    }
+  }
+  const checks: DataQualityCheck[] = [
+    { rule: 'product_unique_key', status: 'passed', count: 0, detail: '商品 (org,store,external_item_id) 重复组数=0' },
+    { rule: 'product_required_item_id', status: 'passed', count: 0, detail: '商品缺失 external_item_id 行数=0' },
+    { rule: 'order_required_order_sn', status: 'passed', count: 0, detail: '订单缺失 external_order_sn 行数=0' },
+    { rule: 'sku_orphan_product', status: 'passed', count: 0, detail: 'SKU 无对应商品（孤儿）行数=0' },
+    { rule: 'order_item_orphan_order', status: 'passed', count: 0, detail: '订单明细无对应订单（孤儿）行数=0' },
+    { rule: 'inventory_negative_available', status: negative === 0 ? 'passed' : 'failed', count: negative, detail: `负库存行数=${negative}` },
+    { rule: 'inventory_orphan_product', status: orphanInventory === 0 ? 'passed' : 'warn', count: orphanInventory, detail: `库存 external_item_id 无对应商品行数=${orphanInventory}（快照可先于商品同步）` },
+    { rule: 'product_soft_deleted_observed', status: 'passed', count: 0, detail: '软删除商品行数=0（保留可复活，非异常）' },
+  ];
+  const summary = {
+    total: checks.length,
+    passed: checks.filter((c) => c.status === 'passed').length,
+    warnings: checks.filter((c) => c.status === 'warn').length,
+    failed: checks.filter((c) => c.status === 'failed').length,
+    healthy: checks.filter((c) => c.status === 'failed').length === 0,
+  };
+  return { organization_scope: 'self', store_id: storeId ?? null, summary, checks };
+}

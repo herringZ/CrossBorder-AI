@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Button, Card, Descriptions, Drawer, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Descriptions, Drawer, Input, Select, Space, Statistic, Table, Tag, Typography, message } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useSession } from '../context/SessionContext';
 import { useAsync } from '../hooks/useAsync';
 import { getProduct, listProducts, listStores } from '../api/workbench';
+import { getProductStats } from '../api/stats';
 import { DataSourceTag, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, ReadOnlyAlert } from '../components/PageState';
 import { fmtIso } from '../utils/format';
 import type { ProductDetail, ProductRow } from '../types';
@@ -45,6 +46,15 @@ export default function Products() {
     [effectiveStoreId, page, pageSize, keyword, status, dataSource, session.orgEpoch, session.activeOrgRef],
   );
 
+  // 商品统计（真实 API：/api/v1/stats/products）；用于页头概览指标。
+  const productStats = useAsync(
+    () => {
+      if (effectiveStoreId === null) return Promise.resolve(null);
+      return getProductStats(session.api, effectiveStoreId);
+    },
+    [effectiveStoreId, dataSource, session.orgEpoch, session.activeOrgRef],
+  );
+
   const openDetail = async (itemId: number) => {
     if (effectiveStoreId === null) return;
     setDetailOpen(true);
@@ -81,9 +91,30 @@ export default function Products() {
       <PageHeader title="商品管理" sub="商品只读列表 / 搜索 / 筛选 / 分页 / 详情（本地同步镜像）" extra={<DataSourceTag dataSource={dataSource} />} />
       <ReadOnlyAlert>
         <Typography.Text type="secondary">
-          本页只读，数据来自 P2.8 同步任务写入的**本地镜像**（含「最后同步」时间）。若列表为空，请先在“同步任务”页执行一次同步。
+          本页只读，数据来自 P2.9 同步引擎写入的**本地镜像**（含「最后同步」时间）。若列表为空，请先在“同步中心”页执行一次同步。
         </Typography.Text>
       </ReadOnlyAlert>
+
+      <Card size="small" style={{ marginBottom: 16 }} title="商品统计（来自 /api/v1/stats/products）">
+        {productStats.loading ? (
+          <LoadingBlock tip="加载商品统计…" />
+        ) : productStats.error ? (
+          <ErrorBlock message={productStats.error} onRetry={productStats.reload} />
+        ) : (
+          <Space size="large" wrap align="center">
+            <Statistic title="商品总数" value={productStats.data?.total ?? '-'} suffix="件" />
+            <Statistic title="在架（未软删）" value={productStats.data?.active ?? '-'} suffix="件" />
+            <Statistic title="软删" value={productStats.data?.soft_deleted ?? '-'} suffix="件" />
+            <span>
+              {Object.entries(productStats.data?.by_status || {}).map(([k, v]) => (
+                <Tag key={k} color={k === 'NORMAL' ? 'green' : k === 'BANNED' ? 'red' : 'default'}>
+                  {k}: {v}
+                </Tag>
+              ))}
+            </span>
+          </Space>
+        )}
+      </Card>
 
       <Card size="small" style={{ marginBottom: 16 }}>
         <Space wrap>

@@ -389,7 +389,122 @@ export interface SyncJob {
   scope?: Record<string, unknown>;
   started_at?: string | null;
   finished_at?: string | null;
+  /** 对外不透明引用（sj_...），详情/重试使用；兼容数值 job_id。 */
+  job_ref?: string | null;
+  request_id?: string | null;
+  /** 断点续传检查点（引擎字段，只读观测）。 */
+  checkpoint?: Record<string, unknown> | null;
+  heartbeat_at?: string | null;
+  /** 任务级对账快照（P2.9-06）：平台返回 vs 新增/更新/未变/失败 vs 本地。 */
+  reconciliation?: Reconciliation | null;
   stats?: SyncJobStats | null;
   error?: string | null;
+  error_code?: string | null;
   deduplicated?: boolean;
+}
+
+/* ============================= 业务统计 / 数据质量（P2.9-06/07） ============================= */
+
+/** 任务级对账快照（对齐 services/data_quality.build_reconciliation）。 */
+export interface Reconciliation {
+  resource?: string | null;
+  platform_returned?: number;
+  created?: number;
+  updated?: number;
+  unchanged?: number;
+  failed?: number;
+  local_total?: number;
+  accounted?: number;
+  balanced?: boolean;
+}
+
+export interface StatProductStats {
+  total: number;
+  active: number;
+  soft_deleted: number;
+  by_status: Record<string, number>;
+}
+
+export interface StatSkuStats {
+  total: number;
+}
+
+/** 金额按币种隔离（绝不跨币种相加）。 */
+export interface CurrencyAmount {
+  currency: string | null;
+  order_count: number;
+  total_amount: number;
+}
+
+export interface StatOrderStats {
+  total: number;
+  status_distribution: Record<string, number>;
+  amount_by_currency: CurrencyAmount[];
+}
+
+export interface LowStockSample {
+  store_id: number;
+  item_id: number | null;
+  model_id: number | null;
+  available: number | null;
+  threshold: number | null;
+}
+
+export interface StatLowStock {
+  low_stock_count: number;
+  evaluated_count: number;
+  no_threshold_count: number;
+  no_available_count: number;
+  samples: LowStockSample[];
+}
+
+export interface RecentSyncJob {
+  job_ref?: string | null;
+  id: number;
+  store_id: number;
+  resource: string;
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface StatSync {
+  total_jobs: number;
+  by_status: Record<string, number>;
+  failure_count: number;
+  last_success_at: string | null;
+  recent: RecentSyncJob[];
+}
+
+/** GET /api/v1/stats/overview */
+export interface StatsOverview {
+  store_id: number | null;
+  products: StatProductStats;
+  skus: StatSkuStats;
+  orders: StatOrderStats;
+  inventory: StatLowStock;
+  sync: StatSync;
+}
+
+export interface DataQualityCheck {
+  rule: string;
+  status: 'passed' | 'warn' | 'failed';
+  count: number;
+  detail: string;
+}
+
+export interface DataQualitySummary {
+  total: number;
+  passed: number;
+  warnings: number;
+  failed: number;
+  healthy: boolean;
+}
+
+/** GET /api/v1/stats/data-quality */
+export interface DataQualityReport {
+  organization_scope: string;
+  store_id: number | null;
+  summary: DataQualitySummary;
+  checks: DataQualityCheck[];
 }

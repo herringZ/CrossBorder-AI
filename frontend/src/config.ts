@@ -27,4 +27,4 @@ export const API_BASE: string = (import.meta.env.VITE_API_BASE || '').replace(/\
 export const DEFAULT_DATA_SOURCE: 'mock' | 'live' = MOCK_ALLOWED ? 'mock' : 'live';
 
 /** 版本标识（页面角标展示）。 */
-export const APP_VERSION = 'P2.8-04';
+export const APP_VERSION = 'P2.9-07';

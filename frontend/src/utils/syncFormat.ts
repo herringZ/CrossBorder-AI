@@ -8,11 +8,27 @@ export function progressText(job: SyncJob): string {
   return `页 ${pages} · 条 ${fetched}`;
 }
 
-/** 同步任务成功/跳过/失败计数文本 */
-export function countsText(job: SyncJob): string {
+/** 同步任务计数字段（新增/更新/跳过/失败），供「新增·更新·失败」分列展示。 */
+export interface JobCounts {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+}
+
+export function jobCounts(job: SyncJob): JobCounts {
   const st = job.stats || {};
-  const ok = (st.created || 0) + (st.updated || 0);
-  const skipped = st.skipped || 0;
-  const errors = (st.errors || []).length;
-  return `成功 ${ok} · 跳过 ${skipped} · 失败 ${errors}`;
+  return {
+    created: st.created || 0,
+    updated: st.updated || 0,
+    skipped: st.skipped || 0,
+    failed: (st.errors || []).length,
+  };
+}
+
+/** 同步任务成功/跳过/失败计数文本（兼容旧表格）。 */
+export function countsText(job: SyncJob): string {
+  const c = jobCounts(job);
+  const ok = c.created + c.updated;
+  return `成功 ${ok} · 跳过 ${c.skipped} · 失败 ${c.failed}`;
 }

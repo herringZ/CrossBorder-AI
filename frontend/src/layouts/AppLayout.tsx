@@ -18,15 +18,16 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   ClusterOutlined,
-  ClockCircleOutlined,
   DashboardOutlined,
   DatabaseOutlined,
+  FieldTimeOutlined,
   LogoutOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   ShopOutlined,
   ShoppingCartOutlined,
+  SyncOutlined,
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -46,7 +47,8 @@ const menuItems: MenuProps['items'] = [
     icon: <ApiOutlined />,
     label: '数据工具',
     children: [
-      { key: '/sync-tasks', icon: <ClockCircleOutlined />, label: '同步任务' },
+      { key: '/sync-tasks', icon: <SyncOutlined />, label: '同步中心' },
+      { key: '/data-freshness', icon: <FieldTimeOutlined />, label: '数据新鲜度' },
       { key: '/agent-tasks', icon: <RobotOutlined />, label: 'Agent 任务（占位）' },
       { key: '/approvals', icon: <SafetyCertificateOutlined />, label: '审批中心（占位）' },
     ],
@@ -68,7 +70,8 @@ const breadcrumbNameMap: Record<string, string> = {
   '/products': '商品管理',
   '/orders': '订单管理',
   '/inventory': '库存管理',
-  '/sync-tasks': '同步任务',
+  '/sync-tasks': '同步中心',
+  '/data-freshness': '数据新鲜度',
   '/agent-tasks': 'Agent 任务',
   '/approvals': '审批中心',
   '/account': '账号与组织',
@@ -163,7 +166,7 @@ export default function AppLayout() {
               }))}
             />
             <DataSourceTag dataSource={session.dataSource} />
-            <Tag color="blue">P2.8 · Live 工作台</Tag>
+            <Tag color="blue">P2.9 · Live 工作台</Tag>
             <Dropdown
               menu={{
                 items: userMenu,

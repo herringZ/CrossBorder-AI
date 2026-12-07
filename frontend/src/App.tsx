@@ -6,6 +6,7 @@ import Products from './pages/Products';
 import Orders from './pages/Orders';
 import Inventory from './pages/Inventory';
 import SyncTasks from './pages/SyncTasks';
+import DataFreshness from './pages/DataFreshness';
 import Placeholder from './pages/Placeholder';
 import Architecture from './pages/Architecture';
 import Account from './pages/Account';
@@ -49,6 +50,7 @@ export default function App() {
         <Route path="orders" element={<Orders />} />
         <Route path="inventory" element={<Inventory />} />
         <Route path="sync-tasks" element={<SyncTasks />} />
+        <Route path="data-freshness" element={<DataFreshness />} />
         <Route path="account" element={<Account />} />
         <Route
           path="agent-tasks"

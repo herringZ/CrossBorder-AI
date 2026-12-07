@@ -59,7 +59,7 @@ export default function Login() {
           icon={<CloudServerOutlined />}
           style={{ marginBottom: 16 }}
           message="真实登录（Live）"
-          description="使用已注册的企业账号登录；令牌仅存内存，不写入 LocalStorage。后端不可用时会明确报错，不会回退演示数据。"
+          description="使用已注册的企业账号登录；出于安全，访问/刷新令牌仅存于内存、不写入 LocalStorage 或日志，刷新或关闭页面后需重新登录（L5 安全权衡）。后端不可用时会明确报错，不会回退演示数据。"
         />
 
         <Form

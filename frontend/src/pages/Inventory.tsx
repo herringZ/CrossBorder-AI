@@ -5,6 +5,7 @@ import { SearchOutlined } from '@ant-design/icons';
 import { useSession } from '../context/SessionContext';
 import { useAsync } from '../hooks/useAsync';
 import { getInventory, listInventory, listStores } from '../api/workbench';
+import { getLowStockStats } from '../api/stats';
 import { DataSourceTag, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, ReadOnlyAlert } from '../components/PageState';
 import { fmtIso } from '../utils/format';
 import type { InventoryRow } from '../types';
@@ -45,6 +46,21 @@ export default function Inventory() {
     [effectiveStoreId, page, pageSize, keyword, status, dataSource, session.orgEpoch, session.activeOrgRef],
   );
 
+  // 低库存统计（阈值店铺默认 + SKU 覆盖；未设/缺失不误判）。用于阈值列与低库存高亮。
+  const lowStock = useAsync(
+    () => {
+      if (effectiveStoreId === null) return Promise.resolve(null);
+      return getLowStockStats(session.api, effectiveStoreId);
+    },
+    [effectiveStoreId, dataSource, session.orgEpoch, session.activeOrgRef],
+  );
+
+  // 仅“低库存样本”携带阈值；未在样本中的行无阈值（显示 —，不推断）。
+  const thresholdByKey: Record<string, number> = {};
+  for (const s of lowStock.data?.samples || []) {
+    thresholdByKey[`${s.item_id}-${s.model_id ?? 'default'}`] = s.threshold ?? 0;
+  }
+
   const openDetail = async (itemId: number) => {
     if (effectiveStoreId === null) return;
     setDetailOpen(true);
@@ -77,6 +93,24 @@ export default function Inventory() {
       render: (v: number | null) => <b style={{ color: (v ?? 0) <= 5 ? '#cf1322' : undefined }}>{v ?? '-'}</b>,
     },
     { title: '预留库存', dataIndex: 'reserved', key: 'reserved', width: 120, render: (v: number | null) => v ?? '-' },
+    {
+      title: '阈值',
+      key: 'threshold',
+      width: 90,
+      render: (_: unknown, row) => {
+        const key = `${row.item_id}-${row.model_id ?? 'default'}`;
+        return key in thresholdByKey ? thresholdByKey[key] : <span style={{ color: '#bfbfbf' }}>—</span>;
+      },
+    },
+    {
+      title: '低库存',
+      key: 'low',
+      width: 100,
+      render: (_: unknown, row) => {
+        const key = `${row.item_id}-${row.model_id ?? 'default'}`;
+        return key in thresholdByKey ? <Tag color="red">低库存</Tag> : <span style={{ color: '#bfbfbf' }}>—</span>;
+      },
+    },
     { title: '最后同步', dataIndex: 'last_sync_at', key: 'last_sync_at', width: 175, render: (v: string | null) => fmtIso(v) },
     { title: '操作', key: 'op', width: 90, render: (_: unknown, row) => <a onClick={() => openDetail(row.item_id)}>详情</a> },
   ];
@@ -88,7 +122,7 @@ export default function Inventory() {
     <div>
       <PageHeader title="库存管理" sub="库存只读列表 / 搜索 / 筛选 / 分页 / 详情（可用 / 预留 / 最后同步）" extra={<DataSourceTag dataSource={dataSource} />} />
       <ReadOnlyAlert>
-        <Typography.Text type="secondary">本页只读，数据来自同步任务写入的本地镜像（含「最后同步」时间）。</Typography.Text>
+        <Typography.Text type="secondary">本页只读，数据来自同步引擎写入的本地镜像（含「最后同步」时间）。</Typography.Text>
       </ReadOnlyAlert>
 
       <Card size="small" style={{ marginBottom: 16 }}>
@@ -137,6 +171,29 @@ export default function Inventory() {
           </Button>
           <Statistic title="本页可用库存合计" value={totalAvailable} />
         </Space>
+      </Card>
+
+      <Card size="small" style={{ marginBottom: 16 }} title="低库存（阈值：店铺默认 + SKU 覆盖；未设/缺失不误判）">
+        {lowStock.loading ? (
+          <LoadingBlock tip="加载低库存统计…" />
+        ) : lowStock.error ? (
+          <ErrorBlock message={lowStock.error} onRetry={lowStock.reload} />
+        ) : (
+          <Space size="large" wrap align="center">
+            <Statistic
+              title="低库存"
+              value={lowStock.data?.low_stock_count ?? '-'}
+              suffix="项"
+              valueStyle={{ color: lowStock.data?.low_stock_count ? '#cf1322' : undefined }}
+            />
+            <Statistic title="已评估" value={lowStock.data?.evaluated_count ?? '-'} suffix="项" />
+            <Statistic title="未设阈值" value={lowStock.data?.no_threshold_count ?? '-'} suffix="项" />
+            <Statistic title="库存缺失" value={lowStock.data?.no_available_count ?? '-'} suffix="项" />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              阈值来自后端；缺失≠0，未设阈值不判低（不误判）。
+            </Typography.Text>
+          </Space>
+        )}
       </Card>
 
       <Card size="small" title={`库存列表${total ? `（共 ${total}）` : ''}`}>

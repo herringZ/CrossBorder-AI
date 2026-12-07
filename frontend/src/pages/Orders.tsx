@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Card, DatePicker, Descriptions, Drawer, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Card, DatePicker, Descriptions, Drawer, Select, Space, Statistic, Table, Tag, Typography, message } from 'antd';
 import type { TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { useSession } from '../context/SessionContext';
 import { useAsync } from '../hooks/useAsync';
 import { getOrder, listOrders, listStores } from '../api/workbench';
+import { getOrderStats } from '../api/stats';
 import { DataSourceTag, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, ReadOnlyAlert } from '../components/PageState';
 import { fmtEpoch, fmtIso } from '../utils/format';
 import type { OrderDetail, OrderItem, OrderRow } from '../types';
@@ -54,6 +55,15 @@ export default function Orders() {
       });
     },
     [effectiveStoreId, status, rangeKey, dataSource, session.orgEpoch, session.activeOrgRef],
+  );
+
+  // 订单统计（真实 API：/api/v1/stats/orders；金额按币种隔离，绝不跨币种相加）。
+  const orderStats = useAsync(
+    () => {
+      if (effectiveStoreId === null) return Promise.resolve(null);
+      return getOrderStats(session.api, effectiveStoreId);
+    },
+    [effectiveStoreId, dataSource, session.orgEpoch, session.activeOrgRef],
   );
 
   const [detailOpen, setDetailOpen] = useState(false);
@@ -117,6 +127,32 @@ export default function Orders() {
           本页只读；订单时间窗遵循 ≤{MAX_RANGE_DAYS} 天限制；买家/收件人 PII 默认脱敏，前端不展示明文。数据来自同步任务写入的本地镜像。
         </Typography.Text>
       </ReadOnlyAlert>
+
+      <Card size="small" style={{ marginBottom: 16 }} title="订单统计（来自 /api/v1/stats/orders · 金额按币种隔离）">
+        {orderStats.loading ? (
+          <LoadingBlock tip="加载订单统计…" />
+        ) : orderStats.error ? (
+          <ErrorBlock message={orderStats.error} onRetry={orderStats.reload} />
+        ) : (
+          <Space size="large" wrap align="center">
+            <Statistic title="订单总数" value={orderStats.data?.total ?? '-'} suffix="单" />
+            <span>
+              {Object.entries(orderStats.data?.status_distribution || {}).map(([k, v]) => (
+                <Tag key={k} color={k === 'COMPLETED' ? 'green' : k === 'CANCELLED' ? 'red' : 'blue'}>
+                  {k}: {v}
+                </Tag>
+              ))}
+            </span>
+            <span>
+              {(orderStats.data?.amount_by_currency || []).map((c) => (
+                <Tag key={String(c.currency ?? 'none')} color="gold">
+                  {c.currency || '未标注'} {c.total_amount}（{c.order_count} 单）
+                </Tag>
+              ))}
+            </span>
+          </Space>
+        )}
+      </Card>
 
       <Card size="small" style={{ marginBottom: 16 }}>
         <Space wrap>

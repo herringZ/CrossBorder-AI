@@ -35,7 +35,7 @@ import {
 } from '../api/sync';
 import { DataSourceTag, ErrorBlock, LoadingBlock, PageHeader } from '../components/PageState';
 import { fmtDuration, fmtIso } from '../utils/format';
-import { countsText, progressText } from '../utils/syncFormat';
+import { countsText, jobCounts, progressText } from '../utils/syncFormat';
 import type { SyncConfig, SyncJob, SyncJobStatus, SyncJobType, SyncResource } from '../types';
 
 const RESOURCE_OPTIONS: Array<{ value: SyncResource; label: string }> = [
@@ -213,8 +213,19 @@ export default function SyncTasks() {
     { title: '店铺', dataIndex: 'store_id', key: 'store_id', width: 90, render: (v: number) => storeNameMap[v] || `#${v}` },
     { title: '资源', dataIndex: 'resource', key: 'resource', width: 100, render: (v: string) => <Tag>{v}</Tag> },
     { title: '状态', dataIndex: 'status', key: 'status', width: 110, render: (s: SyncJobStatus) => jobStatusTag(s) },
-    { title: '进度', key: 'progress', width: 140, render: (_: unknown, j) => progressText(j) },
-    { title: '成功/跳过/失败', key: 'counts', width: 170, render: (_: unknown, j) => countsText(j) },
+    { title: '进度', key: 'progress', width: 130, render: (_: unknown, j) => progressText(j) },
+    { title: '新增', key: 'created', width: 70, render: (_: unknown, j) => jobCounts(j).created },
+    { title: '更新', key: 'updated', width: 70, render: (_: unknown, j) => jobCounts(j).updated },
+    { title: '跳过', key: 'skipped', width: 70, render: (_: unknown, j) => jobCounts(j).skipped },
+    {
+      title: '失败',
+      key: 'failed',
+      width: 70,
+      render: (_: unknown, j) => {
+        const n = jobCounts(j).failed;
+        return <span style={{ color: n ? '#cf1322' : undefined }}>{n}</span>;
+      },
+    },
     { title: '尝试', dataIndex: 'attempts', key: 'attempts', width: 70 },
     { title: '开始', dataIndex: 'started_at', key: 'started_at', width: 165, render: (v: string | null) => fmtIso(v) },
     { title: '结束', dataIndex: 'finished_at', key: 'finished_at', width: 165, render: (v: string | null) => fmtIso(v) },
@@ -247,8 +258,8 @@ export default function SyncTasks() {
   return (
     <div>
       <PageHeader
-        title="同步任务"
-        sub="按店铺 × 资源（商品/订单/库存）配置定时同步：启停 / 频率 / 范围 / 手动触发 / 重试 / 进度与结果"
+        title="同步中心"
+        sub="按店铺 × 资源（商品/订单/库存）配置定时同步：启停（暂停/恢复）/ 频率 / 范围 / 手动只读触发 / 重试 / 进度 / 新增·更新·失败 / 任务级对账"
         extra={
           <Space>
             <DataSourceTag dataSource={dataSource} />
@@ -328,6 +339,7 @@ export default function SyncTasks() {
           <>
             <Descriptions column={1} bordered size="small" style={{ marginBottom: 16 }}>
               <Descriptions.Item label="任务ID">{detail.id}</Descriptions.Item>
+              <Descriptions.Item label="job_ref">{detail.job_ref || '-'}</Descriptions.Item>
               <Descriptions.Item label="店铺">{storeNameMap[detail.store_id] || `#${detail.store_id}`}</Descriptions.Item>
               <Descriptions.Item label="资源">{detail.resource}</Descriptions.Item>
               <Descriptions.Item label="类型">{detail.job_type || detail.sync_type || 'incremental'}</Descriptions.Item>
@@ -340,8 +352,30 @@ export default function SyncTasks() {
               <Descriptions.Item label="结束">{fmtIso(detail.finished_at)}</Descriptions.Item>
               <Descriptions.Item label="是否截断">{detail.stats?.truncated ? '是（触及范围/分页上限）' : '否'}</Descriptions.Item>
               <Descriptions.Item label="幂等键">{detail.idempotency_key || '-'}</Descriptions.Item>
+              <Descriptions.Item label="心跳">{fmtIso(detail.heartbeat_at)}</Descriptions.Item>
               <Descriptions.Item label="错误">{detail.error || '-'}</Descriptions.Item>
+              <Descriptions.Item label="错误码">{detail.error_code || '-'}</Descriptions.Item>
             </Descriptions>
+            {detail.reconciliation && (
+              <>
+                <Typography.Title level={5} style={{ marginTop: 0 }}>任务级对账</Typography.Title>
+                <Descriptions column={2} bordered size="small" style={{ marginBottom: 16 }}>
+                  <Descriptions.Item label="平台返回">{detail.reconciliation.platform_returned ?? '-'}</Descriptions.Item>
+                  <Descriptions.Item label="本地总数">{detail.reconciliation.local_total ?? '-'}</Descriptions.Item>
+                  <Descriptions.Item label="新增">{detail.reconciliation.created ?? '-'}</Descriptions.Item>
+                  <Descriptions.Item label="更新">{detail.reconciliation.updated ?? '-'}</Descriptions.Item>
+                  <Descriptions.Item label="未变">{detail.reconciliation.unchanged ?? '-'}</Descriptions.Item>
+                  <Descriptions.Item label="失败">{detail.reconciliation.failed ?? '-'}</Descriptions.Item>
+                  <Descriptions.Item label="守恒校验" span={2}>
+                    <Tag color={detail.reconciliation.balanced ? 'green' : 'red'}>
+                      {detail.reconciliation.balanced
+                        ? '平衡（平台返回 = 新增+更新+未变+失败）'
+                        : '不平衡（需核查）'}
+                    </Tag>
+                  </Descriptions.Item>
+                </Descriptions>
+              </>
+            )}
             {detail.stats?.errors && detail.stats.errors.length > 0 && (
               <Alert type="error" showIcon message="错误明细" description={<ul style={{ margin: 0, paddingLeft: 18 }}>{detail.stats.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>} />
             )}

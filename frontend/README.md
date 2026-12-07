@@ -173,3 +173,18 @@ npm run preview  # 预览 dist 产物
 - **安全**：令牌仅内存（不写 LocalStorage/日志）；凭证只写不可回读、不入库前端。
 
 验证：`npm run typecheck`、`npm run build` 均通过（详见文档 §9）。真实后端 E2E / 真实 Shopee 联调 = NOT VERIFIED。
+
+---
+
+## 十一、P2.9-07 Web 工作台升级（真实 API + 同步中心 + 数据新鲜度）
+
+在既有工程上**增量升级（不重建、不新增依赖）**，接入 P2.9-06 真实统计/数据质量 API（`/api/v1/stats/*`）。详见 [`docs/P2.9_WEB_WORKBENCH.md`](../docs/P2.9_WEB_WORKBENCH.md)。
+
+- **运营总览** `/overview`：KPI（店铺/商品/SKU/订单/低库存/最近成功同步/同步失败/数据质量异常）来自 `/api/v1/stats/overview`；新增「订单金额（按币种隔离）」「低库存明细（阈值样本）」「数据质量体检」。
+- **商品 / 订单 / 库存**：各页新增统计条（`/stats/products`、`/stats/orders` 金额按币种隔离、`/stats/inventory/low-stock`）；库存页新增阈值列与低库存标记（未设/缺失不误判）。
+- **同步中心** `/sync-tasks`：新增/更新/跳过/失败分列 + 任务级对账（守恒校验）、`job_ref`、心跳、错误码；保留暂停/恢复、手动只读触发、重试、进度、错误。
+- **数据新鲜度** `/data-freshness`（新增）：最近成功/失败/同步中/过期店铺；时间戳全部来自后端，**不以本地时间冒充**；另含数据质量体检。
+- **Mock/Live 严格隔离**：生产默认禁 Mock；Live 失败显式报错、不回退 Mock。
+- **L5 收口**：令牌仅内存（不写 LocalStorage/日志），登录页明示「刷新需重新登录」，作为安全权衡收敛 UX。
+
+验证：`tsc --noEmit` 退出码 0；`vite build` 退出码 0（3059 modules transformed）。真实后端 E2E / 真实 Shopee 联调 = NOT VERIFIED（本机无部署后端）。
