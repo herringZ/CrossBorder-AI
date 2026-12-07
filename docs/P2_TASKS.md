@@ -45,6 +45,26 @@
 
 ---
 
+## 二之三、Phase 2.6-002 子任务状态表
+
+> 依据 [`P2_6_002_CONTRACT.md`](P2_6_002_CONTRACT.md)；详见 [`P2_6_002_ACCEPTANCE.md`](P2_6_002_ACCEPTANCE.md)。基线 HEAD=`891c2a5`（31 commits）。
+
+| 编号 | 任务 | Owner | 状态 | 交付物 | Commit |
+|---|---|---|---|---|---|
+| **P2.6-002-01** | Store shop_type/merchant_id + Alembic 0006 | Backend | 已完成 | `models/store.py`、`0006_store_shop_type.py`、`test_store_shop_type.py` | `f71a59f` |
+| **P2.6-002-02** | SEC-1 Membership 实时校验 + 缓存 | Backend | 已完成 | `security/membership.py`、`test_membership_enforcement.py` | `64b554a` |
+| **P2.6-002-03** | 平台凭证与店铺授权 Service | Backend | 已完成 | `services/platform_credential_service.py` 等、`test_credential_auth_services.py` | `e9fa133` |
+| **P2.6-002-04** | OAuth HTTP 路由（Mock） | Platform | 已完成（Mock；真实 NOT VERIFIED） | `api/oauth.py`、`test_oauth_routes.py` | `6e8a474` |
+| **P2.6-002-05** | Token 自动刷新（Beat+Redis 锁+原子更新） | Backend | 已完成 | `services/token_refresh_service.py`、`tasks/token_refresh.py`、`test_token_refresh.py` | `158a18c` |
+| **P2.6-002-06** | 店铺解绑与重授权 API | Backend（Tech Lead 收口） | 已完成 | `api/store_lifecycle.py`、`test_store_lifecycle_api.py` | `589fde2` |
+| **P2.6-002-07** | API_SPEC 文档 | Backend | 已完成 | `API_SPEC.md`、`scripts/ci/check_api_spec.py`（17 端点一致） | `891c2a5` |
+| **P2.6-002-08** | QA 测试（SEC-1/Migration/OAuth/刷新/解绑/跨租户/泄露） | QA | 已完成（测试全绿；**未提交**） | `qa/test_p2_6_002_*.py`(5 文件 27 项)、QA_STRATEGY_PHASE2 §9 | 未提交 |
+| **P2.6-002-ACCEPT** | P2.6-002 验收汇总 | Docs | 已完成 | `P2_6_002_ACCEPTANCE.md`、本文件更新 | 未提交 |
+
+> 真实测试：backend 101 passed/3 skipped；qa 121 passed；check_api_spec OK 17 endpoints；alembic 0006 upgrade↔downgrade↔upgrade（SQLite 替身）。真实 Shopee Sandbox/API、真实 MySQL/Redis/Celery = **NOT VERIFIED**。**不得进入 Phase 3。**
+
+---
+
 ## 三、本轮 DAG
 ```
 Wave1: P2-001(Platform) | P2-002(Backend)
@@ -71,3 +91,4 @@ Wave3: P2-ACCEPT(Docs)←P2-001/002/002-QA/003
 | 2026-12-06 | P2 收尾：新增 P2-FIX-03/04/05、P2-FINAL；P2-FIX-02 确认为 3952be7；发现 NEW-1（P2-FIX-05 清理门控致 qa 2 failed）；backend 53/3 | Docs |
 | 2026-12-06 | 修复 NEW-1（P2-FIX-06，QA 门控 fixture + 默认禁用 no-op 用例）；**qa 94 passed 全绿**；逐任务提交 P2-FIX-03/04/05/06+FINAL：9135d26/4f0e6ba/4cda1bf/36707d9/940f611 | Lead |
 | 2026-12-06 | 新增 Phase 2.5 任务状态表（P2.5-001~005/004-QA/ACCEPT）：P2.5-001 达成；P2.5-002 部分(Actions NV)；P2.5-003 部分(ISV NV)；P2.5-004/004-QA/005 仅设计未实现；P2.5-ACCEPT 完成。详见 P2_5_ACCEPTANCE.md | Docs |
+| 2026-12-07 | 新增 Phase 2.6-002 子任务状态表（01~08 + ACCEPT）：01~07 已提交（f71a59f/64b554a/e9fa133/6e8a474/158a18c/589fde2/891c2a5）；08 QA 测试全绿但未提交；backend 101/3、qa 121、check_api_spec 17；真实 Shopee/MySQL/Redis/Celery = NOT VERIFIED | Docs |
