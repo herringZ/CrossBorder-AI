@@ -171,7 +171,7 @@
 ## 7. SEC-P2 测试矩阵（PII 导出/删除 API，**待实现**）
 
 > 依据：CTO **P2.5-004** 设计（[`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md) §1–§7、[ADR-0003](ADR/0003-pii-dsr-approval-design.md)）。
-> **状态声明：本轮只出测试矩阵/待运行清单，API 尚未实现；下表全部为「待实现（Pending）」——未运行、不得声称通过。**
+> **状态声明（更新，P2.6-003）：API 已实现（`backend/app/api/pii.py`），SP2-M01~M10 已有真实可运行测试并全部通过——见 §10「P2.6-003 QA 落地结果」。** 下表 §7.2 为**设计期矩阵（历史）**，端点形态以 P2.6-003 冻结契约为准（`/api/v1/pii/export-requests`、`.../deletion-requests`，创建 201），与下方历史 202 形态不同；以 §10 为准。
 > 复用既有单测基建：`ApprovalService`/`ApprovalGuard`/`AuditService`/`TenantScopedRepository`/`PiiService`/`exception_handlers`（不重复造轮子）。
 > 图例：优先级 P0（安全门禁，必须）/ P1（重要）/ P2（增强）；状态 `⏳待实现`（本轮统一）。
 
@@ -246,3 +246,88 @@
 - 同时修复 SEC-1 引入的既有 qa 漂移：`qa/test_phase1_tenant_auth.py` / `qa/test_phase1_audit_approval.py` 夹具补种 `organization_members(ACTIVE)`（未删除任何用例）。
 - 真实结果：`pytest qa -q` → **121 passed**；`pytest backend` → **101 passed, 3 skipped**。
 - **NOT VERIFIED**：真实 MySQL8（SQLite 替身）、真实 Redis 锁/幂等、Celery Beat 真实触发、真实 Shopee OAuth/Token 刷新/revoke（Mock）。
+
+---
+
+## 10. P2.6-003 SEC-P2 QA 落地结果（SP2-M01~M10 + reviewer F1~F7，QA-OWNED，已真实运行）
+
+> 任务：**P2.6-003 QA（SP2-M01~M10 测试与全量回归）**。新增 `qa/test_sec_p2_pii_api.py`（**47 项：46 passed + 1 POSIX-only skip**），
+> 独立复核 `docs/P2_6_003_004_CONTRACT.md` §1/§3 与 CTO 任务书列出的 12 项控制点，并**对齐 reviewer needs_revision 的 F1~F7 修复后正确行为**
+> （不硬编码旧行为）。复用既有 `ApprovalService`/`ApprovalGuard`/`AuditService`/`PiiService`/`TenantScopedRepository`，**不重复造轮子**；
+> API 全链路经 FastAPI `TestClient`，内存 SQLite + 合成 PII，**未删除任何既有用例**。
+
+### 10.1 SP2-M01~M10 映射与覆盖（真实断言）
+
+| ID | 控制点（CTO 任务书） | 关键测试（`qa/test_sec_p2_pii_api.py`） | 状态 |
+|---|---|---|---|
+| **SP2-M01** | 未授权 / 角色授权矩阵 | `test_sp2_m01_no_token_401`、`_owner_can_create_export_pending`、`_admin_can_create_deletion_pending`、`_operator_create_forbidden_403`、`_viewer_create_forbidden_403`、`_operator_confirm_forbidden_403`、`_operator_read_status_allowed_but_masked` | ✅ |
+| **SP2-M02** | 跨租户隔离（403/404 不泄露） | `test_sp2_m02_cross_tenant_store_create_403`、`_cross_tenant_get_by_id_403`、`_cross_tenant_order_404_no_leak` | ✅ |
+| **SP2-M03** | 越权导出 | `test_sp2_m03_operator_export_create_forbidden`、`_viewer_export_create_forbidden`、`_operator_download_forbidden`、`_cross_tenant_export_403` | ✅ |
+| **SP2-M04** | 越权删除 | `test_sp2_m04_operator_delete_create_forbidden`、`_viewer_delete_create_forbidden`、`_operator_delete_confirm_forbidden`、`_cross_tenant_delete_403`、`_owner_delete_happy_path_purges` | ✅ |
+| **SP2-M05** | 自审批（maker-checker）+ token 绑定发起人（F5） | `test_sp2_m05_self_approval_forbidden_and_audited`（403 + `pii.access_denied`）、`_confirm_without_approval_403`（`approval_required`）、`_other_admin_approval_allows_execution`、`_delete_self_approval_forbidden`、`_confirm_token_bound_to_initiator_rejects_other_user`（**F5**：他人持发起人 token → 拒绝、DSR 未完成） | ✅ |
+| **SP2-M06** | 重复提交幂等 | `test_sp2_m06_repeat_create_same_idempotency_same_dsr`、`_different_idempotency_new_dsr`、`_repeat_delete_same_idempotency_same_dsr` | ✅ |
+| **SP2-M07** | 重复确认 / 终态不可变 / 状态机（F4） | `test_sp2_m07_state_machine_pending_approved_completed`（**F4**：审批后 GET=approved，confirm→completed）、`_repeat_confirm_completed_idempotent_200`、`_confirm_executing_conflict_409`、`_failed_terminal_conflict_409` | ✅ |
+| **SP2-M08** | 导出过期 / 导出文件受控（F2） | `test_sp2_m08_expired_confirm_token_403`、`_expired_download_token_403`、`_export_file_in_restricted_dir_cleaned_on_expiry`（**F2**：受限目录、过期清理不滞留）、`_export_file_mode_0600`（POSIX 0600；Windows skip） | ✅（0600 见 §10.3） |
+| **SP2-M09** | 下载二次鉴权 | `test_sp2_m09_owner_download_once_then_invalidated`（200→二次 403、TTL≤15min）、`_download_wrong_token_403`、`_download_before_confirm_conflict_409`、`_cross_tenant_download_403`（+ M03 operator 403） | ✅ |
+| **SP2-M10** | 审计 fail-closed（F3）/ AUD-1 语义（F1）/ PII 明文泄露 | `test_sp2_m10_audit_failure_failclosed_on_create`、`_on_confirm_no_execute`、`_success_audit_failure_no_orphan_failclosed`（**F3**：成功审计失败→503、无孤儿明文文件、不执行导出）、`_aud1_grant_script_semantics`（**F1**：无 `crossborder.*` UPDATE/DELETE 库级授权、audit_logs 仅 SELECT/INSERT、账号分离、DBA 可篡改）、`_audit_service_no_mutation_api`、`_no_pii_plaintext_in_responses_audit_result_logs`、`_download_audit_written_once` | ✅ |
+| **F6 限流** | 按 (org,user) 限流 429（reviewer 加固项） | `test_sp2_f6_rate_limit_429_per_org_user`（**F6**：超阈 → 429 `rate_limited`，不误伤其他用户） | ✅ |
+
+> 覆盖核对：任务书 12 项控制点（未授权/跨租户/越权导出/越权删除/自审批/重复提交/重复确认/导出过期/下载二次鉴权/审计写入失败/审计 UPDATE-DELETE 被拒/PII 泄露）**全部落到真实断言**；并覆盖 reviewer 加固项 F1/F2/F3/F4/F5/F6（F7=迁移列 NOT NULL 属 backend 迁移层，见 §10.3）。无占位/无空壳。
+
+### 10.2 真实运行结果（复跑证据，P2.6-003 修复后）
+
+| 命令 | 结果 |
+|---|---|
+| `backend\.venv\Scripts\python.exe -m pytest qa -q` | **166 passed, 2 skipped**（168 收集；既有 120 passed + 新增 46 passed；2 skip = docker CLI 缺失 1 + 0600 POSIX-only 1；无删除） |
+| `cd backend ; .\.venv\Scripts\python.exe -m pytest -q` | **170 tests → 167 passed, 3 skipped, 0 failed, 0 error**（JUnit 统计） |
+| `... -m pytest qa/test_sec_p2_pii_api.py -q` | **46 passed, 1 skipped**（0600 POSIX-only skip） |
+
+### 10.3 NOT VERIFIED（如实标注，不计通过）
+
+- **真实 MySQL 8 / Redis / Celery**：DSR API、审计、下载均以**内存 SQLite**替身验证；限流用**进程内 InMemory 计数器**；真实中间件（MySQL8/Redis/Celery）运行 **NOT VERIFIED**（本机无 Docker/Redis）。
+- **AUD-1 DB GRANT 真实执行/篡改被拒**：仅以 `backend/alembic/audit_grants.sql` **语义静态断言**（无 `crossborder.*` 级 UPDATE/DELETE、audit_logs 仅 SELECT/INSERT、账号分离、DBA 可篡改）；**真实 MySQL 8 权限与 `UPDATE/DELETE audit_logs` 被拒 NOT VERIFIED**。
+- **导出文件 0600 权限位**：`test_sp2_m08_export_file_mode_0600` 仅在 POSIX 断言精确 0600；**Windows 不强制 POSIX 模式位 → 0600 NOT VERIFIED on Windows**（本机为 Windows；目录 0700 与过期清理行为已断言）。
+- **F7（0007 迁移 reason/requested_by_user_id NOT NULL）**：属 backend 迁移层，SQLite 替身不校验 DB NOT NULL 约束语义，**迁移约束真实执行 NOT VERIFIED**（本任务不强制，由 backend 迁移验收）。
+- 导出文件真实落盘加密/异地存储、一次性下载 token 的真实分布式存储：以本地临时文件 + DB hash 验证，**生产存储方案 NOT VERIFIED**。
+
+---
+
+## 11. P2.6-004 能力驱动 Shopee Adapter QA 落地结果（Mock 全场景，QA-OWNED，已真实运行）
+
+> 任务：**P2.6-004 QA（Adapter Mock 全场景与全量回归）**。新增 `qa/test_p2_6_004_shopee_adapter.py`（**51 项，全部通过**），
+> 独立复核 `docs/P2_6_003_004_CONTRACT.md` §2 + ADR-0004，自建 QA 夹具（不复制 backend 单测组织），
+> 全部内存 Mock 客户端执行、**无网络**；**未删除任何既有用例**。
+
+### 11.1 场景覆盖矩阵（契约 §2.6 必需，逐项真实断言）
+
+| 场景（契约 §2.6） | 关键测试（`qa/test_p2_6_004_shopee_adapter.py`） | 状态 |
+|---|---|---|
+| 签名 | `test_signature_shop_base_string`、`_merchant_and_public_base_string`、`_requires_token_and_shopid`、`_hmac_sha256_independent_vector`（独立 HMAC 计算）、`_signed_query_contains_partner_timestamp_sign_and_extra`、`test_adapter_request_records_signed_query_and_params` | ✅ |
+| 请求参数 | `test_request_params_passed_through`（offset/page_size/item_status/订单时间窗字段真实进入请求） | ✅ |
+| 分页 | `test_pagination_three_pages`（more/next_offset/total_count）、`test_product_page_size_bounds`、`test_order_time_range_15_day_boundary` | ✅ |
+| 业务错误 | `test_map_error_semantics`（12 类错误码参数化 → 语义异常）、`test_map_error_ok_is_noop` | ✅ |
+| Token 失效 | `test_token_invalid_fail_closed` | ✅ |
+| 限流 | `test_rate_limit_retried_then_success`、`test_rate_limit_exhausted_raises`、`test_retry_backoff_delay_for_capped` | ✅ |
+| 超时 | `test_timeout_transient_exhausted_raises`（TransientError=超时/抖动） | ✅ |
+| 重试 | `test_rate_limit_retried_then_success`（精确 2 calls/1 sleep）、`test_resilient_call_nontransient_error_not_retried`、`_backoff_delay_for_capped` | ✅ |
+| 不支持能力 | `test_write_capabilities_disabled_fail_closed`、`test_write_methods_absent_phase3_not_entered`、`test_registry_unverified_fail_closed`、`test_registry_scope_not_granted_fail_closed`、`test_registry_region_restriction_metadata_driven` | ✅ |
+| Local/CB 差异 | `test_local_and_cb_same_interface_same_structure`、`test_local_support_does_not_imply_cb`、`test_no_shop_type_branch_in_source`（静态：base/services/local/cb 无 `if shop_type`） | ✅ |
+| 凭证缺失 | `test_access_token_missing_fail_closed`、`test_partner_key_missing_fail_closed`、`test_token_invalid_fail_closed` | ✅ |
+| Secret 泄露检测 | `test_no_secret_leak_in_results_auth_and_reprs`（page/auth/AccessTokenRef/ToolCredential/StoreToken repr）、`test_exception_no_secret_leak`、`test_shop_authorization_context_repr_safe`、订单 PII 默认脱敏 `test_order_pii_masked_by_default` | ✅ |
+| 订单 PII 需审批 | `test_order_pii_requires_approval_fail_closed`、`test_capability_set_require_pii_gate` | ✅ |
+| Mock≠真实联调 | `test_real_platform_status_not_verified_and_mock_marker`、`test_responses_marked_mock` | ✅ |
+
+### 11.2 真实运行结果（复跑证据）
+
+| 命令 | 结果 |
+|---|---|
+| `backend\.venv\Scripts\python.exe -m pytest qa -q` | **217 passed, 2 skipped**（219 收集；既有 166 passed + 新增 51 passed；2 skip 不变；无删除） |
+| `cd backend ; .\.venv\Scripts\python.exe -m pytest -q` | **170 tests → 167 passed, 3 skipped, 0 failed, 0 error**（JUnit 统计） |
+| `... -m pytest qa/test_p2_6_004_shopee_adapter.py -q` | **51 passed** |
+
+### 11.3 NOT VERIFIED（如实标注，不计通过）
+
+- **真实 Shopee Open Platform = NOT VERIFIED**：无 Partner Key / 未联调；本文件全部经 `MockShopeeClient`（内存替身）执行，**Mock 通过 ≠ 真实联调通过**。响应带 `mock:true` / `MOCK_MARKER`，`REAL_PLATFORM_STATUS="NOT_VERIFIED"`。
+- **真实限流 QPS / retry_after / 错误码明细**：官方 `rate_limit=[0,0,0]` 未公布 → 重试/退避按 Mock 注入验证，真实退避参数 **NOT VERIFIED**。
+- **真实 HTTP 客户端 / 网络超时**：本批未接真实 HTTP（Mock 以注入异常模拟超时）；真实网络超时/5xx 行为 **NOT VERIFIED**。
+- **真实 MySQL8/Redis/Celery**：本线纯 Adapter（无 DB/网络）**NOT VERIFIED**（本机无 Docker）。
