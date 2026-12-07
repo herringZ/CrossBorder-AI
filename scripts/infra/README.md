@@ -1,0 +1,58 @@
+# scripts/infra — 本地真实基础设施验证（无 Docker 兜底）
+
+本目录提供一组**可复用**的 PowerShell 验证脚本，用于在没有 Docker 的 Windows 主机上，
+直接拉起**真实二进制**（Python 3.12 / MySQL 8 Community Server / Redis for Windows / Celery+Beat）
+并执行 CTO TASK-04 的真实验收项。所有脚本**只做验证**，不修改业务代码。
+
+> 原则：**能测则测；无法取得真实服务时如实输出 `NOT VERIFIED`，绝不伪造 PASS。**
+
+## 脚本一览
+
+| 脚本 | 验证内容 | 依赖 |
+|---|---|---|
+| `verify_python312.ps1` | 真实 Python 3.12 venv + 安装 backend 依赖 + 跑 `backend` 与 `qa` 两套 pytest | Python 3.12（可自动用 DSH 内置 3.12） |
+| `verify_mysql8.ps1` | 真实 MySQL 8.0.x：Alembic 全量迁移(0001→0007)、schema(NOT NULL/索引/FK/租户字段/PII DSR)、`audit_grants.sql`、运行账号 vs 迁移账号分离、`audit_logs` UPDATE/DELETE 必败 | 需要下载 MySQL8 zip（脚本经 BITS 自动下载） |
+| `verify_redis.ps1` | 真实 Redis：连接/缓存读写/分布式锁/多实例 SETNX 去重/断连与恢复 | 需要下载 Redis Windows 版（GitHub 较慢） |
+| `verify_celery_beat.ps1` | 真实 Celery Worker + Beat：真实异步任务、beat 调度断言、重试、幂等、PII 清理默认关闭/开启后生效 | 需 Redis + MySQL 就绪（先跑上面两个） |
+| `run_all.ps1` | 依次执行以上全部并汇总 | 全部 |
+
+辅助探针（Python）位于 `probes/`；公共函数在 `lib_infra.ps1`（含 BITS 下载、端口等待、Python3.12 解析）。
+
+## 快速开始
+
+```powershell
+# 若系统执行策略限制脚本，先允许当前进程：
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+
+# 一键全跑（较慢：需下载 MySQL/Redis）
+pwsh -ExecutionPolicy Bypass -File scripts/infra/run_all.ps1
+
+# 或单独运行（推荐首次）
+pwsh -ExecutionPolicy Bypass -File scripts/infra/verify_python312.ps1
+pwsh -ExecutionPolicy Bypass -File scripts/infra/verify_mysql8.ps1 -ReuseInit
+pwsh -ExecutionPolicy Bypass -File scripts/infra/verify_redis.ps1
+pwsh -ExecutionPolicy Bypass -File scripts/infra/verify_celery_beat.ps1
+```
+
+## 环境变量（均可选）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `CB_INFRA_ROOT` | `%USERPROFILE%\.cb-infra-verify` | 下载/数据目录/日志根目录 |
+| `CB_MYSQL_PORT` | `3307` | MySQL 端口（避开默认 3306） |
+| `CB_REDIS_PORT` | `6380` | Redis 端口（避开默认 6379） |
+| `CB_MYSQL_VERSION` | `8.0.37` | MySQL 8.0.x 补丁版本 |
+| `CB_PYTHON312` | 自动探测 | 真实 Python 3.12 解释器路径 |
+
+## 退出码约定
+
+- `0` = PASS（真实验证通过）
+- `1` = FAIL（真实执行出现断言失败）
+- `2` = NOT VERIFIED（无法取得真实二进制/服务；报告里如实标注）
+
+## 说明与边界
+
+- MySQL/Redis 均为**真实服务器进程**（非 mock、非 fakeredis、非 SQLite 替代）；脚本会断言 dialect=mysql、`SELECT VERSION()` 为 8.x。
+- MySQL zip 不含 MSVC 运行时，脚本会从本机已有 VC++ 运行时（如内置 JDK/Python 目录）复制 `vcruntime140*.dll`/`msvcp140.dll` 到 `mysqld.exe` 旁；若本机缺失则如实失败。
+- GitHub release 下载在部分网络下很慢，`verify_redis.ps1` 使用 BITS 断点续传；若长时间无法下载将报 NOT VERIFIED（不伪造）。
+- 所有账号口令仅为**一次性本地验证实例**的开发占位值，绝不可用于任何真实环境。

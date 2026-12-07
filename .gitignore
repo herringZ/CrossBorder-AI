@@ -25,6 +25,9 @@ frontend/dist/
 *.log
 mcp/.server.log
 mcp/.server.err.log
+# Celery beat runtime schedule db（infra 探针运行产物，勿提交）
+celerybeat-schedule*
+backend/celerybeat-schedule*
 
 # --- OS / IDE ---
 .DS_Store
