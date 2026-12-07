@@ -260,12 +260,15 @@ erDiagram
 | `code_hash` | licenses | HMAC-SHA256(code, `LICENSE_CODE_PEPPER`)，不可逆 |
 | `machine_fingerprint_hash` | license_activations | 只存 Hash |
 | `state_token_hash` | oauth_states | 只存 Hash |
+| `code_hash` | device_pairing_codes | HMAC-SHA256(code, `PAIRING_CODE_PEPPER`)，**只存 Hash**（P2.7-001） |
+| `credential_hash` | devices | HMAC-SHA256(secret, `DEVICE_CREDENTIAL_PEPPER`)，**只存 Hash**；撤销时置为不可复原唯一占位（P2.7-001） |
+| `device_fingerprint_hash` | devices | 机器指纹 Hash（可选，不存明文，P2.7-001） |
 
 ## 7. 迁移
 
 ```bash
 # backend/ 目录
-alembic -c alembic.ini upgrade head     # 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007
+alembic -c alembic.ini upgrade head     # 0001 -> ... -> 0008 -> 0009
 alembic -c alembic.ini downgrade base   # 回滚
 alembic -c alembic.ini check            # 校验模型与迁移是否一致
 ```
@@ -284,6 +287,15 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
 - `platform_credentials.encryption_key_version`、`oauth_states.encryption_key_version` 记录该行密文使用的密钥版本（默认 1）。
 - 轮换流程：新主密钥 + `CREDENTIAL_ENCRYPTION_OLD_KEYS`（旧 key 回退解密）→ 后台重加密并递增 `encryption_key_version` → 清空旧 key。详见 [`SECURITY.md`](SECURITY.md) §3.1.2。
 
+### 7.2 定时同步配置（0008）与多租户身份设备表（0009，P2.7-001）
+- `0008_sync_configs`：定时同步配置表 `sync_configs`（`(organization_id, store_id, resource)` 唯一）。
+- `0009_identity_devices`：新增两张**用户级（跨租户）**身份表：
+  - `device_pairing_codes`：一次性、短时、仅存 Hash 的配对码（`user_id` 绑定签发人；`code_hash` UK；`status∈{pending,consumed,expired,revoked}`；`attempts/max_attempts`；`expires_at`；`consumed_*`）。
+  - `devices`：已配对设备（`user_id` 归属；`organization_id` 为**活动组织**，可空；`device_ref` UK 不透明；`credential_hash` UK 只存 Hash；`credential_version`；`status∈{active,revoked,expired}`；`expires_at`；`revoked_*`）。
+  - **不套 `TenantMixin`**：设备为跨租户用户级实体，访问控制以 `user_id` 归属为准（见 [`P2.7_IDENTITY.md`](P2.7_IDENTITY.md) §2/§8）。
+  - 跨表逻辑关联列 `devices.pairing_code_id` / `device_pairing_codes.consumed_device_id` 以 BIGINT 保存（不建 DB 级 FK），避免两表循环外键 DDL 顺序问题。
+  - 迁移实测（SQLite DDL 替身）：`upgrade head` 建表、`downgrade base` 回滚均通过（`backend/tests/test_identity.py::test_migration_upgrade_downgrade`）；真实 MySQL 8 执行 **NOT VERIFIED**。
+
 > 未在本机对**真实 MySQL 8 实例**执行（本机无 Docker/MySQL，见 T005 环境限制）；该步骤需在可用环境复验。
 
 ## 8. 后续（T008 及以后）
@@ -291,6 +303,7 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
 - ✅ `audit_logs` 独立事件表与 `approval_requests` 审批流（P1-005）。
 - ✅ `order_buyer_pii` 买家 PII 独立表（P2-002）；自动清理默认禁用，需 `PII_CLEANUP_ENABLED`+`PII_LEGAL_ACK`（P2-FIX-05）。
 - ✅ `pii_dsr_requests` PII 数据主体请求表（P2.6-003，迁移 `0007`）+ AUD-1 审计防篡改 GRANT 脚本（`backend/alembic/audit_grants.sql`）。
+- ✅ `devices` / `device_pairing_codes` 多租户身份设备表（P2.7-001，迁移 `0009`）。
 - **规划（设计未落地）**：`stores.shop_type`（Local / Cross Border）字段与 capabilities 设计，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)（Alembic 草案，未应用）。
 - PII 导出/删除受控 API（SEC-P2）已实现（P2.6-003），表结构见 `pii_dsr_requests`。
 - 数据保留/归档、软删除策略、分区与索引优化按真实数据量再评估。

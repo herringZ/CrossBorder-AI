@@ -107,8 +107,11 @@ def decode_token_identity(token: str) -> TokenIdentity:
             break
     org_id = _coerce_int(org_value, "organization_id") if org_value is not None else None
     role = claims.get("role")
+    device_value = claims.get("dev")
+    device_id = _coerce_int(device_value, "dev") if device_value is not None else None
     return TokenIdentity(
         user_id=user_id,
         org_id=org_id,
         role=role if isinstance(role, str) else None,
+        device_id=device_id,
     )

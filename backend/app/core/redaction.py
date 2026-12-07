@@ -48,6 +48,8 @@ def known_secret_values(settings: Settings | None = None) -> list[str]:
         "credential_encryption_key",
         "license_code_pepper",
         "auth_jwt_secret",
+        "pairing_code_pepper",
+        "device_credential_pepper",
     ):
         value = getattr(settings, field, None)
         if value:

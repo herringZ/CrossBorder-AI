@@ -42,6 +42,8 @@ def _settings(**overrides) -> Settings:
         credential_encryption_key="unit-key",
         license_code_pepper="unit-pepper",
         auth_jwt_secret="unit-jwt",
+        pairing_code_pepper="unit-pairing-pepper",
+        device_credential_pepper="unit-device-pepper",
     )
     data.update(overrides)
     return Settings(**data)

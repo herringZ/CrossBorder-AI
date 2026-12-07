@@ -27,11 +27,15 @@ _VALID_ROLES = {r.value for r in MemberRole}
 
 @dataclass(frozen=True)
 class TokenIdentity:
-    """从 JWT 解析出的身份（仅 user_id 可信；org/role 为提示）。"""
+    """从 JWT 解析出的身份（仅 user_id 可信；org/role 为提示）。
+
+    ``device_id``（``dev`` claim）仅存在于 MCP 换发的用户 JWT；后端对其逐请求校验设备状态。
+    """
 
     user_id: int
     org_id: int | None = None
     role: str | None = None
+    device_id: int | None = None
 
 
 class OrganizationNotFoundError(Exception):

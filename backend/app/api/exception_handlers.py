@@ -35,6 +35,7 @@ from app.security.errors import (
     AuthenticationError,
     AuthorizationError,
 )
+from app.security.identity_errors import IdentityError
 from app.security.membership import OrganizationNotFoundError
 from app.security.tenant import TenantAccessError
 from app.services.approval_service import InvalidApprovalTransition
@@ -145,6 +146,16 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=429,
             content={"detail": str(exc) or "请求过于频繁", "code": "rate_limited"},
+        )
+
+    # --- P2.7-001 多租户身份专用错误（契约 §9.4）---
+    @app.exception_handler(IdentityError)
+    async def _handle_identity_error(
+        request: Request, exc: IdentityError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "code": exc.code},
         )
 
     # --- P2.6-BIZ 只读业务 API 错误映射 ---

@@ -22,6 +22,9 @@ _SECRET_FIELDS = {
     "credential_encryption_key": "CREDENTIAL_ENCRYPTION_KEY",
     "license_code_pepper": "LICENSE_CODE_PEPPER",
     "auth_jwt_secret": "AUTH_JWT_SECRET",
+    # P2.7-001 多租户身份：设备配对/设备凭证 HMAC pepper（缺失即 fail-closed）
+    "pairing_code_pepper": "PAIRING_CODE_PEPPER",
+    "device_credential_pepper": "DEVICE_CREDENTIAL_PEPPER",
 }
 
 # 生产环境禁止使用的占位值片段（小写匹配）。
@@ -35,7 +38,12 @@ def _is_placeholder(value: str) -> bool:
 
 def required_secret_fields(settings: Settings) -> list[str]:
     """按当前功能开关计算必需的密钥字段。"""
-    required = ["credential_encryption_key", "license_code_pepper"]
+    required = [
+        "credential_encryption_key",
+        "license_code_pepper",
+        "pairing_code_pepper",
+        "device_credential_pepper",
+    ]
     if settings.auth_enabled:
         required.append("auth_jwt_secret")
     return required

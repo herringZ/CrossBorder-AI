@@ -198,6 +198,20 @@ flowchart LR
 - 模型：`PlatformCredential`（`EncryptedString` 加密、`encryption_key_version`）、`Store`（`shop_type`/`merchant_id`）；`AccountStatus` 扩展 `invalid`，`StoreStatus` 扩展 `authorizing/authorized/expired/revoked`（VARCHAR，无 schema 变更）。
 - 安全：DTO/日志/响应绝不含明文 Token/Secret；跨租户经 `assert_tenant_access`/TenantScopedRepository 403。
 
+## 3.7 多租户身份与设备配对（P2.7-001，TASK-02）
+
+- **决策（ADR-0005/0006）**：用户身份 ⟂ 组织（`users` 无 `organization_id`；一用户多组织经 `organization_members`）；**org 权威在 DB（SEC-1）**；MCP 不再用固定 `BIZ_API_TOKEN`，改为「**设备凭证 → 短期用户 JWT**」。
+- **信任模型**：Agent/LLM 完全不可信；MCP Server 半可信（持设备凭证，但不得决定 org/role）；Backend 每请求 SEC-1 复核 + 设备状态校验。工具 schema **无 org/user_id 入参**。
+- **组件**：
+  - 模型 `app/models/device.py`（`Device` / `DevicePairingCode`；用户级跨租户，不套 `TenantMixin`）。
+  - 服务 `app/services/identity_service.py`（配对码/设备凭证 HMAC 生成与校验、原子消费、限次、组织切换、设备撤销/轮换、签发用户 JWT）。
+  - 工具 `app/security/identity_tokens.py`（HMAC/高熵生成/opaque ref）、`identity_errors.py`（身份错误码）、`identity_deps.py`（用户 JWT / 设备凭证主体解析）。
+  - API `app/api/identity.py`（E1–E9，前缀 `/api/v1/identity`）。
+- **即时撤销**：MCP 换发的用户 JWT 携带 `dev` claim；`get_tenant_context` 对带 `dev` 的 token **逐请求**校验 `devices.status=active AND expires_at>now`，撤销/过期最迟下一请求即 401（不依赖 token 15 分钟自然过期）。
+- **审计 fail-closed**：创建码/配对/签发 token/切换/轮换/撤销等授予性动作审计失败 → 回滚 → 503。
+- **最小暴露**：响应只回 `org_ref`(slug)/`user_ref`/`device_ref`；配对码/设备 secret 明文仅返回一次、绝不落库/日志；使用 `PAIRING_CODE_PEPPER`/`DEVICE_CREDENTIAL_PEPPER`（启动期 fail-closed 必填）。
+- 详见 [`P2.7_IDENTITY.md`](P2.7_IDENTITY.md)、[`ADR-0005`](ADR/0005-mcp-multi-tenant-identity.md)、[`ADR-0006`](ADR/0006-device-pairing.md)。
+
 ## 4. 运行拓扑（Docker Compose）
 
 | 服务 | 镜像 | 作用 | 端口 |

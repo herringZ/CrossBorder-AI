@@ -31,6 +31,8 @@
 | 当前密钥版本号 | `CREDENTIAL_KEY_VERSION` | 与模型 `encryption_key_version` 对应，轮换时递增 |
 | 激活码 Hash pepper | `LICENSE_CODE_PEPPER` | 高熵、保密、稳定；更换会导致历史 Hash 失效 |
 | JWT 签名密钥（HS256） | `AUTH_JWT_SECRET` | 高熵、保密；缺失则拒绝启动/受保护请求 401（fail-closed） |
+| 设备配对码 pepper（P2.7-001） | `PAIRING_CODE_PEPPER` | 高熵、保密、稳定；配对码 HMAC 用；缺失则拒绝启动（fail-closed） |
+| 设备凭证 pepper（P2.7-001） | `DEVICE_CREDENTIAL_PEPPER` | 高熵、保密、稳定；设备凭证 HMAC 用；缺失则拒绝启动（fail-closed） |
 | 严格校验开关 | `SECURITY_CONFIG_STRICT` | 默认 true：关键密钥缺失即拒绝启动；仅本地临时调试可 false |
 | DB/Redis 口令 | `.env` / 环境变量 | `.env` 不提交，仅提供 `.env.example` 占位 |
 
@@ -42,7 +44,7 @@
 
 ### 3.1.1 启动期 fail-closed 校验
 - 位置：`app/core/security_checks.py::validate_security_configuration`，在 FastAPI `lifespan` 启动时调用。
-- 必需密钥：`CREDENTIAL_ENCRYPTION_KEY`、`LICENSE_CODE_PEPPER`、`AUTH_JWT_SECRET`（`AUTH_ENABLED=true` 时）。
+- 必需密钥：`CREDENTIAL_ENCRYPTION_KEY`、`LICENSE_CODE_PEPPER`、`AUTH_JWT_SECRET`（`AUTH_ENABLED=true` 时）、`PAIRING_CODE_PEPPER`、`DEVICE_CREDENTIAL_PEPPER`（P2.7-001 多租户身份，恒必填）。
 - 缺失即抛 `SecurityConfigError`，进程**拒绝启动**；报错只列**环境变量名**，不含密钥值。
 - 生产环境（`APP_ENV=production`）额外拒绝 `change-me` 等占位值。
 - 本地临时调试可 `SECURITY_CONFIG_STRICT=false` 跳过（会在日志记录告警）。

@@ -7,6 +7,7 @@ from __future__ import annotations
 from app.models.agent_task import AgentTask
 from app.models.approval import ApprovalRequest
 from app.models.audit import AuditLog
+from app.models.device import Device, DevicePairingCode
 from app.models.enums import (
     AccountStatus,
     AccountType,
@@ -15,6 +16,8 @@ from app.models.enums import (
     ApprovalStatus,
     AuditResult,
     CredentialType,
+    DevicePlatform,
+    DeviceStatus,
     DsrAction,
     DsrStatus,
     LicenseStatus,
@@ -23,6 +26,7 @@ from app.models.enums import (
     OAuthStateStatus,
     OrganizationStatus,
     PIIStatus,
+    PairingCodeStatus,
     Platform,
     ShopType,
     StoreStatus,
@@ -59,7 +63,12 @@ __all__ = [
     "ApprovalRequest",
     "OrderBuyerPII",
     "PiiDsrRequest",
+    "Device",
+    "DevicePairingCode",
     # enums
+    "DeviceStatus",
+    "DevicePlatform",
+    "PairingCodeStatus",
     "OrganizationStatus",
     "MemberRole",
     "MemberStatus",

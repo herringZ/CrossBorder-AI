@@ -17,11 +17,17 @@ async def get_tenant_context(request: Request, db: Session = Depends(get_db)) ->
     - 缺失身份（未认证）→ 401
     - 成员不存在/禁用/退组/角色无效/组织非激活 → 403
     - 组织不存在 → 404（OrganizationNotFoundError 处理器）
+    - 携带 ``dev`` 的 token（MCP 换发用户 JWT）→ 逐请求校验设备 active/未过期/未锁定（即时撤销）
     - org/role 以 DB 实时结果为准，忽略客户端 X-Organization-Id。
     """
     identity: TokenIdentity | None = getattr(request.state, "token_identity", None)
     if identity is None:
         raise AuthenticationError("缺少认证上下文")
+    # P2.7-001：带 dev 的用户 JWT 需逐请求校验设备状态（撤销/过期即时生效）。
+    if identity.device_id is not None:
+        from app.services.identity_service import validate_device_for_token
+
+        validate_device_for_token(db, identity.device_id, identity.user_id)
     context = resolve_tenant_context(db, identity)
     request.state.tenant_context = context
     set_current_tenant_context(context)

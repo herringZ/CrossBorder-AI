@@ -238,6 +238,15 @@ AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
 | GET | `/api/v1/stores/{store_id}/inventory` | list_inventory |
 | GET | `/api/v1/stores/{store_id}/inventory/sku/{sku}` | get_inventory_by_sku |
 | GET | `/api/v1/stores/{store_id}/inventory/{item_id}` | get_inventory_item |
+| POST | `/api/v1/identity/devices/pairing-codes` | create_pairing_code |
+| POST | `/api/v1/identity/devices/pair` | pair_device |
+| POST | `/api/v1/identity/mcp/token` | issue_mcp_token |
+| GET | `/api/v1/identity/orgs` | list_orgs |
+| POST | `/api/v1/identity/orgs/{org_ref}/switch` | switch_org |
+| GET | `/api/v1/identity/devices` | list_devices |
+| POST | `/api/v1/identity/devices/{device_ref}/rotate` | rotate_device |
+| DELETE | `/api/v1/identity/devices/{device_ref}` | revoke_device |
+| GET | `/api/v1/identity/me` | get_me |
 
 > 自动核对：`python scripts/ci/check_api_spec.py`（校验上述路径/方法存在于 `app.routes` 且本文含对应路径）。
 
@@ -249,3 +258,41 @@ AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
 - **真实 Shopee OAuth / 数据 API / Token 刷新**：Mock，**NOT VERIFIED**（无凭证/Sandbox）。
 - **真实 MySQL8 / Redis / Celery Beat 触发**：本机无法真跑，**NOT VERIFIED**（见 runlogs）。
 - 店铺 `shop_type/merchant_id` 真实解析（get_shop_info）：**NOT VERIFIED**，当前 `unknown/None`，禁止猜测。
+
+## 12. 多租户身份 API（P2.7-001，TASK-02）
+
+> 契约唯一权威：[`P2.7_IDENTITY.md`](P2.7_IDENTITY.md) §9（冻结 v1）+ [`ADR-0005`](ADR/0005-mcp-multi-tenant-identity.md)/[`ADR-0006`](ADR/0006-device-pairing.md)。前缀 `/api/v1/identity`。
+> 原则：**身份=设备凭证→用户；org=服务端 SEC-1 权威解析；Agent 无法传 org/user_id**。响应**不含内部主键**（只回 `org_ref`=organizations.slug / `user_ref` / `device_ref`）。
+
+### 12.1 认证方案
+| 方案 | 头 | 用于 |
+|---|---|---|
+| 用户 JWT | `Authorization: Bearer <user JWT>` | E1/E4/E6/E7/E8，及 E5/E9 |
+| 设备凭证 | `Authorization: Device <device_credential>` | E3，及 E5/E9（设备模式） |
+| 无认证（body 带码） | — | E2 兑换 |
+
+### 12.2 端点（E1–E9）
+| # | 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|---|
+| E1 | POST | `/identity/devices/pairing-codes` | 用户 JWT | 生成一次性配对码（明文仅返回一次；201） |
+| E2 | POST | `/identity/devices/pair` | 无（body 带 code） | 配对码换设备凭证（secret 仅返回一次；201） |
+| E3 | POST | `/identity/mcp/token` | 设备凭证 | 设备凭证换短期用户 JWT + 组织列表（200） |
+| E4 | GET | `/identity/orgs` | 用户 JWT | 列出当前用户有效组织（`is_active` 标记） |
+| E5 | POST | `/identity/orgs/{org_ref}/switch` | 用户 JWT 或设备凭证 | 切换活动组织（校验成员，返回新 JWT） |
+| E6 | GET | `/identity/devices` | 用户 JWT | 列出自己的设备（无 secret） |
+| E7 | POST | `/identity/devices/{device_ref}/rotate` | 用户 JWT | 轮换设备凭证（新 secret 仅返回一次） |
+| E8 | DELETE | `/identity/devices/{device_ref}` | 用户 JWT | 撤销设备（即时生效） |
+| E9 | GET | `/identity/me` | 用户 JWT 或设备凭证 | 当前主体 / 活动组织 / 组织列表 |
+
+### 12.3 身份专用错误码（§9.4）
+`invalid_request`(400) · `invalid_pairing_code`(400) · `unauthorized`(401) · `invalid_device_credential`(401) · `device_revoked`(401) · `device_expired`(401) · `forbidden`(403) · `not_a_member`(403) · `device_locked`(403) · `organization_not_found`(404) · `device_not_found`(404) · `pairing_code_replayed`(409) · `device_already_revoked`(409) · `validation_error`(422) · `rate_limited`(429) · `too_many_attempts`(429) · `audit_failed`(503，fail-closed；`identity_unavailable` 为身份密钥缺失的 fail-closed 配置错误)。
+
+### 12.4 用户 JWT claims（`aud=mcp-backend|web`）
+`sub`=user_id（唯一可信身份）· `org`=organization_id（**仅提示**，SEC-1 每请求复核）· `role`（**仅提示**）· `dev`=devices.id（MCP 换发时存在，后端逐请求校验设备状态）· `aud` · `typ=user` · `jti` · `iat/nbf/exp`（`exp-iat ≤ 900s`）。
+> 带 `dev` 的 token 由 `get_tenant_context` 逐请求校验 `devices.status=active AND expires_at>now` → **撤销/过期即时生效**，不依赖 token 自然过期。
+
+### 12.5 安全边界
+- 配对码/设备凭证**只存 HMAC-SHA256(value, pepper)**（`PAIRING_CODE_PEPPER`/`DEVICE_CREDENTIAL_PEPPER`，缺失 fail-closed），明文仅创建时返回一次，不进日志/审计/MCP 输出。
+- 配对码原子消费（重放 409）、短 TTL（默认 300s，夹取 [60,600]）、per-client 失败限次（超限 429）。
+- 组织列表/切换仅返回用户**有效成员关系**；越权/跨租户/未认证一律拒绝。
+- **NOT VERIFIED**：真实 MySQL8 InnoDB 并发原子性、真实 Redis 限流、真实 TLS/反代、真实 DSH 桌面 GUI 配对端到端（本机以 SQLite + 进程内限流验证逻辑）。

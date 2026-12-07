@@ -168,3 +168,32 @@ class ShopType(str, enum.Enum):
     LOCAL = "local"
     CROSS_BORDER = "cross_border"
     UNKNOWN = "unknown"  # 默认/未知；现有数据迁移一律回填 unknown，禁止猜测
+
+
+# --- P2.7-001 多租户身份：设备配对 ---
+
+
+class DeviceStatus(str, enum.Enum):
+    """设备凭证状态。"""
+
+    ACTIVE = "active"
+    REVOKED = "revoked"
+    EXPIRED = "expired"
+
+
+class DevicePlatform(str, enum.Enum):
+    """设备平台类型（对 Agent 只暴露枚举，不含内部标识）。"""
+
+    DSH = "dsh"
+    CLI = "cli"
+    WEB = "web"
+    OTHER = "other"
+
+
+class PairingCodeStatus(str, enum.Enum):
+    """设备配对码状态机（一次性、短时）。"""
+
+    PENDING = "pending"
+    CONSUMED = "consumed"
+    EXPIRED = "expired"
+    REVOKED = "revoked"

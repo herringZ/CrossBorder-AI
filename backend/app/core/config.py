@@ -110,6 +110,25 @@ class Settings(BaseSettings):
     membership_cache_enabled: bool = False
     membership_cache_ttl_seconds: int = 30
 
+    # --- P2.7-001 多租户身份：设备配对 / 设备凭证 / 用户级 JWT ---
+    # 配对码 HMAC pepper（必填；缺失→生成/兑换 fail-closed，启动期拒绝启动）。
+    pairing_code_pepper: str | None = Field(default=None, repr=False)
+    # 设备凭证 HMAC pepper（必填；缺失→配对 fail-closed，启动期拒绝启动）。
+    device_credential_pepper: str | None = Field(default=None, repr=False)
+    # 配对码 TTL（秒，≤600；超界会被夹取）。
+    pairing_code_ttl_seconds: int = 300
+    # 配对码兑换失败尝试上限（超限锁定 + 审计）。
+    pairing_code_max_attempts: int = 5
+    # 设备凭证有效期（天）。
+    device_credential_ttl_days: int = 90
+    # 用户级 JWT 有效期（秒；MCP 默认 900）。
+    mcp_user_token_ttl_seconds: int = 900
+    # 用户级 JWT 受众（MCP 换发时使用）。
+    mcp_user_token_aud: str = "mcp-backend"
+    # 身份端点限流（生成码 / 换 token / 配对）：窗口内允许的最大请求数（<=0 关闭）。
+    identity_rate_limit_per_window: int = 30
+    identity_rate_limit_window_seconds: int = 60
+
     @property
     def broker_url(self) -> str:
         return self.celery_broker_url or self.redis_url

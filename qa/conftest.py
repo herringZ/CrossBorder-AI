@@ -36,6 +36,8 @@ def _qa_env() -> None:
     """
     os.environ.setdefault("CREDENTIAL_ENCRYPTION_KEY", "qa-test-fernet-key-do-not-use")
     os.environ.setdefault("LICENSE_CODE_PEPPER", "qa-test-pepper")
+    os.environ.setdefault("PAIRING_CODE_PEPPER", "qa-test-pairing-pepper")
+    os.environ.setdefault("DEVICE_CREDENTIAL_PEPPER", "qa-test-device-credential-pepper")
     os.environ.setdefault("AUTH_JWT_SECRET", "qa-test-jwt-secret-do-not-use")
     try:
         from app.core.config import get_settings
