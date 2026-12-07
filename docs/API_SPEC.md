@@ -1,0 +1,171 @@
+# CrossBorder AI · API 规范（API_SPEC）
+
+> 任务：P2.6-002-07（Backend 主笔，Tech Lead 最终审核）。
+> 依据：`docs/P2_6_002_CONTRACT.md` §7。本文与**实际 FastAPI 路由**核对生成（核对方式见 `scripts/ci/check_api_spec.py`）。
+> 状态：**真实 Shopee OAuth/API/Token 刷新 = NOT VERIFIED**（无凭证/Sandbox）；部分能力（PII DSR API、标准分页）尚未实现，见 §11。
+
+## 1. 基础约定
+
+| 项 | 说明 |
+|---|---|
+| Base URL | 由部署决定（本地 `http://127.0.0.1:8000`）；下文路径为绝对路径 |
+| 编码 | 请求/响应 `application/json`（UTF-8） |
+| 版本 | 路径前缀 `/api/v1`；健康/根路由除外 |
+| 认证 | `Authorization: Bearer <JWT>`（HS256），见 §2 |
+| 错误结构 | `{"detail": "<不含内部细节的描述>", "code": "<机器码>"}` |
+
+## 2. 认证方式（Bearer JWT / HS256）
+
+- 算法：HS256（标准库实现，无外置 JWT 依赖）；密钥 `AUTH_JWT_SECRET`（缺失时服务 fail-closed，受保护请求 401）。
+- Claims：
+  - `sub`（**必需**，user_id；唯一可信身份）
+  - `org` / `organization_id`（可选，**仅作 org 提示**，仍需 SEC-1 实时校验）
+  - `exp/nbf/iat` 必须有效；`iss/aud` 若服务端配置则校验。
+- **org 由服务端解析**：忽略客户端 `X-Organization-Id`；最终 org/role 以 `organization_members` + `organizations` 实时校验为准（见 §3）。
+- 未携带 token：公共路由（`/`、`/health*`）可用；受保护路由 401。
+
+## 3. 组织与成员权限（SEC-1 实时校验）
+
+- 每受保护请求以 JWT `user_id` 实时查 `organization_members`(user_id+org) + `organizations.status`，要求：成员存在且 `status=ACTIVE`、`role ∈ {owner,admin,operator,viewer}`、组织 `ACTIVE`。
+- **禁止只信 JWT 内 role/org**；成员禁用/退组/角色降级后旧 JWT 下次请求即失效（默认无缓存）。
+- 缓存（可选，`MEMBERSHIP_CACHE_ENABLED` 默认 false）：短 TTL ≤30s + `invalidate`，避免残留。
+- 失败语义：未认证 401；成员无效/禁用/退组/角色不足/组织非激活 **403**；组织不存在 **404 `organization_not_found`**。
+
+## 4. 通用规范
+
+### 4.1 分页
+- 约定参数：`limit`（默认 20，最大 **100**）、`offset`（默认 0，≥0）；响应 `{"items":[...], "total": n}`。
+- **实现现状**：`GET /api/v1/stores`、`GET /api/v1/approvals` 当前返回全量 `items + total`，尚未接入 limit/offset（后续统一）；契约以本规范为准。
+
+### 4.2 幂等（Idempotency-Key）
+- 写操作（当前：`POST /api/v1/stores/{id}/unbind`、`/reauth`）支持 `Idempotency-Key` 请求头。
+- 服务端用 Redis `SET NX`（TTL 24h）占用键并缓存响应；同键重复请求返回**同一响应**，不重复执行副作用。
+- 无 Redis 时按 fail-closed 处理（生产启用共享存储）。
+
+### 4.3 错误码表
+| HTTP | code（示例） | 场景 |
+|---|---|---|
+| 400 | `invalid_request` / `invalid_redirect_uri` / `state_expired` / `state_not_found` | 参数错误、重定向非法、state 过期/不存在 |
+| 401 | `unauthorized` | 未认证/令牌无效/过期 |
+| 403 | `forbidden` / `approval_required` | 角色不足、跨租户、成员无效、审批未通过 |
+| 404 | `not_found` / `organization_not_found` / `state_not_found` | 资源/组织不存在（与越权区分） |
+| 409 | `conflict` / `invalid_transition` / `state_replayed` / `code_replayed` | 状态冲突、非法流转、重放 |
+| 422 | `validation_error` | 请求体校验失败（FastAPI 默认） |
+| 429 | `rate_limited` | 触发限流（如 PII DSR 设计） |
+| 502 | `exchange_failed` / `persist_failed` | 下游/持久化失败（OAuth 回调，不泄露细节） |
+| 500/503 | `audit_failed` | 审计写入失败 → fail-closed（敏感操作拒绝执行） |
+
+## 5. 接口清单（与代码一致）
+
+> 实际路由核对结果（`app.routes`）：共 18 条（含 `/`、`/health*`）。完整清单见 §10 附录。
+
+### 5.1 元信息 / 健康
+| 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|
+| GET | `/` | 否 | 服务元信息 |
+| GET | `/health/live` | 否 | 存活探针（200） |
+| GET | `/health` | 否 | 就绪检查 db/redis/worker；任一失败 **503** |
+
+`/health` 响应：`{"status":"ok|down","service":..,"version":..,"environment":..,"checks":{"db":{status,detail},"redis":..,"worker":..}}`。
+
+### 5.2 身份自省
+| 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/whoami` | 是 | 返回 `organization_id,user_id,role,contextvar_organization_id`（org/role 来自 SEC-1 DB 校验） |
+
+### 5.3 店铺管理（Backend）
+| 方法 | 路径 | 认证/角色 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/stores` | 是（任意） | 当前租户店铺列表 `{"items":[...],"total":n}` |
+| GET | `/api/v1/stores/{store_id}` | 是（任意） | 店铺详情；不存在 404；跨租户 403 |
+| GET | `/api/v1/stores/{store_id}/authorization` | 是（任意） | 授权状态：`{store_id,status,shop_type,has_merchant_id,updated_at}` |
+| POST | `/api/v1/stores/{store_id}/unbind` | 是 | 解绑：撤销/清空该店铺所有平台凭证（REVOKED+secret 置空）→ 店铺 `UNAUTHORIZED` → 审计；支持 `Idempotency-Key`。响应：`{store_id,status:"unauthorized",credentials_revoked,platform_revoke:"NOT_VERIFIED"}` |
+| POST | `/api/v1/stores/{store_id}/reauth` | 是 | 重授权：店铺 → `AUTHORIZING`，返回 `{store_id,status:"authorizing",authorize_endpoint:"/api/v1/oauth/authorize",binding:"existing_store",platform_oauth:"NOT_VERIFIED"}`；支持 `Idempotency-Key` |
+
+- `GET /stores/{id}` 当前返回字段：`id, organization_id, platform, name, external_store_id, region, status`（`shop_type/merchant_id` 经 authorization 接口暴露）。
+- 解绑后凭证**立即不可用**（内部读取抛 `CredentialUnusableError`）；Shopee 官方 revoke **NOT VERIFIED**（不声称平台侧已撤销）。
+
+### 5.4 审批（敏感操作）
+| 方法 | 路径 | 认证/角色 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/approvals` | 是 | 当前租户审批单列表 `{"items":[...],"total":n}` |
+| POST | `/api/v1/approvals` | 是 | 创建审批单（`action, object_type?, object_id?, payload?, expires_at?`）→ 201 `pending` |
+| GET | `/api/v1/approvals/{request_id}` | 是 | 审批单详情；不存在 404；跨租户 403 |
+| POST | `/api/v1/approvals/{request_id}/approve` | 是（owner/admin） | 审批通过（`{reason?}`）；非终态流转非法 409 |
+| POST | `/api/v1/approvals/{request_id}/reject` | 是（owner/admin） | 驳回（`{reason?}`） |
+
+审批单状态：`pending/approved/rejected/cancelled`。
+
+### 5.5 OAuth（Platform，`/api/v1/oauth`）
+| 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/oauth/authorize` | 是 | 生成一次性 state（绑定 user+org），返回 `{"authorize_url","state"}`（**不含 token**）；`redirect_uri` 可选（须白名单）；缺 Partner ID/回调 → 400 |
+| GET | `/api/v1/oauth/callback` | 是 | 回调：校验 state（一次性/未过期/绑定一致）→ code 一次性 → **Mock** 兑换 → 加密保存 Token → 绑定/更新 Store；返回 `{"store_id","status","mock":true}`。错误：state 非法/过期 400、重放 409、下游 502 |
+| GET | `/api/v1/oauth/status` | 是 | 查询 state 状态：`{"state_status","authorized","expires_at"}`；不存在 404 |
+
+> OAuth 为 **Mock**（`MockShopeeTokenExchanger`），真实 Shopee 授权/兑换 **NOT VERIFIED**；`shop_type/merchant_id` 解析当前返回 `unknown/None`（禁止猜测）。
+
+## 6. 店铺授权状态机
+
+```
+UNAUTHORIZED ──begin──> AUTHORIZING ──mark_authorized──> AUTHORIZED
+                                   └──unbind──> UNAUTHORIZED
+AUTHORIZED ──mark_expired──> EXPIRED ──reauth──> AUTHORIZING
+AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
+任意非 UNAUTHORIZED ──unbind──> UNAUTHORIZED（合法集合内）
+```
+- 非法流转 → **409 `invalid_transition`**。
+- `EXPIRED/REVOKED` 可重新授权（→ AUTHORIZING）。
+
+## 7. Token 生命周期
+
+- **存储**：`platform_credentials.secret_value` 使用 `EncryptedString`（Fernet/MultiFernet）**加密落库**；`encryption_key_version` 记录密钥版本；DTO/响应/日志**绝不返回明文**，仅 `masked_value`（`***末4`）。
+- **到期**：`expires_at` 判定 effative status；`refresh_precheck` 返回 `should_refresh/reason`。
+- **自动刷新**：Celery Beat `token-refresh`（每 30 分钟，默认 `TOKEN_REFRESH_ENABLED=false`）；Redis 锁 `lock:token_refresh:{credential_id}`（SET NX EX 60s）防并发；**原子更新**按 `rotated_at` 条件写（rowcount==1），禁止旧覆盖新（`skipped_stale`）。
+- **失败**：指数退避 + Redis `refresh:state:{id}` 记录 `refresh_status/failure_reason/attempts/next_retry_at`；`refresh_token` 失效 → 凭证 `EXPIRED`、店铺授权 `EXPIRED`（需重授权）。
+- **轮换**：MultiFernet（主密钥+旧密钥回退）；轮换后重加密并递增 `encryption_key_version`。
+- **审计**：`token.refresh_success/failed/skipped_locked/skipped_stale`（无明文）。
+- **真实 Shopee 刷新 = NOT VERIFIED**。
+
+## 8. 平台级应用凭证
+
+- Partner ID/Key 由平台统一配置（`SHOPEE_PARTNER_ID/KEY`，`repr=False`），**不要求卖家提供**，与店铺 Token 分离。
+- 对外仅掩码/存在布尔；`require()` 仅服务端内部；缺失 fail-closed。
+
+## 9. 安全限制（强制）
+
+- 响应/日志/审计 detail/MCP 输出**不得包含明文 Token/Secret/PII**；凭证以掩码形式呈现。
+- 错误信息不泄露内部细节（不返回堆栈/SQL/密钥/token）。
+- 租户隔离：所有租户数据经 `TenantScopedRepository`/`assert_tenant_access`，跨租户 403（按 id）/404（按订单，不泄露）。
+- 敏感操作（审批）走 maker-checker；审计写入失败 → fail-closed。
+
+## 10. 附录：实际路由核对（`app.routes`）
+
+| 方法 | 路径 | 处理函数 |
+|---|---|---|
+| GET | `/` | root |
+| GET | `/health/live` | liveness |
+| GET | `/health` | health |
+| GET | `/api/v1/whoami` | whoami |
+| GET | `/api/v1/stores` | list_stores |
+| GET | `/api/v1/stores/{store_id}` | get_store |
+| POST | `/api/v1/stores/{store_id}/unbind` | unbind_store |
+| POST | `/api/v1/stores/{store_id}/reauth` | reauth_store |
+| GET | `/api/v1/stores/{store_id}/authorization` | get_store_authorization |
+| GET | `/api/v1/approvals` | list_approvals |
+| POST | `/api/v1/approvals` | create_approval |
+| GET | `/api/v1/approvals/{request_id}` | get_approval |
+| POST | `/api/v1/approvals/{request_id}/approve` | approve |
+| POST | `/api/v1/approvals/{request_id}/reject` | reject |
+| GET | `/api/v1/oauth/authorize` | authorize |
+| GET | `/api/v1/oauth/callback` | callback |
+| GET | `/api/v1/oauth/status` | oauth_status |
+
+> 自动核对：`python scripts/ci/check_api_spec.py`（校验上述路径/方法存在于 `app.routes` 且本文含对应路径）。
+
+## 11. 未实现 / NOT VERIFIED
+- **PII 导出/删除 API（SEC-P2）**：仅设计（`docs/P2_SECURITY_REVIEW.md`），未实现。
+- **标准分页（limit/offset）**：约定存在，stores/approvals 列表尚未接入。
+- **真实 Shopee OAuth / 数据 API / Token 刷新**：Mock，**NOT VERIFIED**（无凭证/Sandbox）。
+- **真实 MySQL8 / Redis / Celery Beat 触发**：本机无法真跑，**NOT VERIFIED**（见 runlogs）。
+- 店铺 `shop_type/merchant_id` 真实解析（get_shop_info）：**NOT VERIFIED**，当前 `unknown/None`，禁止猜测。
