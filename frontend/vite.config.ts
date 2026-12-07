@@ -13,6 +13,10 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    proxy: {
+      // 开发期把 /api 代理到本地后端（避免 CORS）；生产由网关/同域处理。
+      '/api': 'http://127.0.0.1:8010',
+    },
   },
   build: {
     chunkSizeWarningLimit: 1200,

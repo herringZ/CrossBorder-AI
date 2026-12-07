@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import AppLayout from './layouts/AppLayout';
 import Overview from './pages/Overview';
 import Stores from './pages/Stores';
+import DataExplorer from './pages/DataExplorer';
 import Placeholder from './pages/Placeholder';
 import Architecture from './pages/Architecture';
 import Login from './pages/Login';
@@ -22,6 +23,7 @@ export default function App() {
         <Route index element={<Navigate to="/overview" replace />} />
         <Route path="overview" element={<Overview />} />
         <Route path="stores" element={<Stores />} />
+        <Route path="data-explorer" element={<DataExplorer />} />
         <Route
           path="products"
           element={
