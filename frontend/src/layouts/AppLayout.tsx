@@ -17,6 +17,7 @@ import type { MenuProps } from 'antd';
 import {
   ApiOutlined,
   ApartmentOutlined,
+  ClockCircleOutlined,
   AppstoreOutlined,
   BellOutlined,
   ClusterOutlined,
@@ -35,6 +36,7 @@ const { Header, Sider, Content } = Layout;
 const menuItems: MenuProps['items'] = [
   { key: '/overview', icon: <DashboardOutlined />, label: '运营总览' },
   { key: '/data-explorer', icon: <ApiOutlined />, label: '数据浏览' },
+  { key: '/sync-tasks', icon: <ClockCircleOutlined />, label: '定时任务' },
   { key: '/stores', icon: <ShopOutlined />, label: '店铺管理' },
   { key: '/products', icon: <AppstoreOutlined />, label: '商品管理' },
   { key: '/orders', icon: <ShoppingCartOutlined />, label: '订单管理' },
@@ -54,6 +56,7 @@ const menuItems: MenuProps['items'] = [
 const breadcrumbNameMap: Record<string, string> = {
   '/overview': '运营总览',
   '/data-explorer': '数据浏览',
+  '/sync-tasks': '定时任务',
   '/stores': '店铺管理',
   '/products': '商品管理',
   '/orders': '订单管理',

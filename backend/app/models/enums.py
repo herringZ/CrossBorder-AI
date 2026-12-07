@@ -93,6 +93,7 @@ class SyncResource(str, enum.Enum):
     SHOP = "shop"
     PRODUCTS = "products"
     ORDERS = "orders"
+    INVENTORY = "inventory"
 
 
 class SyncJobType(str, enum.Enum):

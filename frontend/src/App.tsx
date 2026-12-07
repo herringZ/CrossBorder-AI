@@ -3,6 +3,7 @@ import AppLayout from './layouts/AppLayout';
 import Overview from './pages/Overview';
 import Stores from './pages/Stores';
 import DataExplorer from './pages/DataExplorer';
+import SyncTasks from './pages/SyncTasks';
 import Placeholder from './pages/Placeholder';
 import Architecture from './pages/Architecture';
 import Login from './pages/Login';
@@ -24,6 +25,7 @@ export default function App() {
         <Route path="overview" element={<Overview />} />
         <Route path="stores" element={<Stores />} />
         <Route path="data-explorer" element={<DataExplorer />} />
+        <Route path="sync-tasks" element={<SyncTasks />} />
         <Route
           path="products"
           element={

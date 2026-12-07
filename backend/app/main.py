@@ -19,6 +19,7 @@ from app.api.pii import router as pii_router
 from app.api.products import router as products_router
 from app.api.store_lifecycle import router as store_lifecycle_router
 from app.api.stores import router as stores_router
+from app.api.sync import router as sync_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.redaction import install_secret_redaction
@@ -58,6 +59,7 @@ app.include_router(orders_router)
 app.include_router(inventory_router)
 app.include_router(approvals_router)
 app.include_router(oauth_router)
+app.include_router(sync_router)
 app.include_router(pii_router)
 
 

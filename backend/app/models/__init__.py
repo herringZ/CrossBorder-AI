@@ -38,6 +38,7 @@ from app.models.pii_dsr import PiiDsrRequest
 from app.models.platform import PlatformAccount, PlatformCredential
 from app.models.store import Store
 from app.models.sync import SyncCursor, SyncJob
+from app.models.sync_config import SyncConfig
 from app.models.user import User
 
 __all__ = [
@@ -52,6 +53,7 @@ __all__ = [
     "OAuthState",
     "SyncJob",
     "SyncCursor",
+    "SyncConfig",
     "AgentTask",
     "AuditLog",
     "ApprovalRequest",
