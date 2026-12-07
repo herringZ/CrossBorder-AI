@@ -274,3 +274,13 @@
 | PKCE 官方支持性 | **待验证**（官方文档未明确；默认不启用） |
 | Redis 多实例 code 去重 | **未验证**（无真实 Redis） |
 | 真实 Shopee OAuth 联调 / MySQL 加密列落库 | **未验证**（无真实授权/MySQL，仅 Mock） |
+
+---
+
+## 附：P2.6-003/004 CTO 收口补充（2026-12-07）
+
+- **P2.6-003 DSR 删除审计顺序（N1 修复，commit a008bea）**：删除流程区分三段审计事件——`pii.delete_started`（删除前，fail-closed：审计失败则不执行删除）→ 实际删除 → `pii.delete_executed`（**仅在删除成功后**记录，fail-closed）；失败由 `pii.delete_failed` 记录。**绝不在删除成功前记 delete_executed(completed)**；删除成功审计失败 → 回滚删除并返回 `503 audit_failed`，不返回成功。
+- **P2.6-004 凭证脱敏（L2 修复，commit fffd254）**：`MockShopeeClient.calls` 记录前对 `access_token/refresh_token/secret/authorization/partner_key/api_key` 等敏感字段统一脱敏（`***REDACTED***`，含 `_query` 串内 `access_token=...`）；非敏感参数（offset/page_size/item_status/时间窗）保留以支持请求验证。Adapter 从不返回明文 Secret。
+- **P2.6-004 能力三层模型（L3，commit fffd254）**：① 平台支持能力＝`CapabilityRegistry` 元数据；② 店铺已授权能力＝`ShopAuthorizationContext.granted_capabilities`（**参与授权**，与注册表结果取交集，fail-closed）；③ 操作级审批＝`pii_approved`（仅 `require_pii`）。未授予/未验证/已禁用能力一律拒绝执行；Local 支持不推断 Cross Border 支持（元数据驱动，无代码分支）。
+- **真实 MySQL8/Redis/Celery = NOT VERIFIED**（本机无 Docker）；Python 3.12 本机不可用，以 Python 3.13.16 复跑（见验收报告）。
+

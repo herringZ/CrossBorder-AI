@@ -414,3 +414,9 @@ dto/{__init__,common,product,order,inventory}.py
 - 能力按元数据逐项 fail-closed；Local 实现不推断 CB 支持（差异配置化，不复制实现）。
 - 时间范围 ≤15 天、page_size≤100 本地前置校验；错误映射/限流退避/重试。
 - Mock 通过 ≠ 真实联调通过：所有结果标 `mock:true`/MOCK。
+
+### 13.4 P2.6-004 收口补充（L1/L2/L3 实现说明，commit fffd254）
+
+- **L1 重试**：`resilient_call` 将 `map_error` 纳入重试 try；官方「错误包络」中的 `RateLimitError/TransientError` 亦进入统一退避重试；鉴权/权限/参数/未找到等不可重试错误立即抛出（fail-closed），保留精确次数/退避。
+- **L2 脱敏**：`MockShopeeClient.calls` 落记录前对 `access_token/secret/authorization/partner_key/api_key` 等脱敏（`***REDACTED***`，含 `_query` 内）；非敏感参数保留。
+- **L3 授权门控（三层模型）**：平台支持（`CapabilityRegistry` 元数据）∩ 店铺授权快照 `granted_capabilities`（**参与授权**，fail-closed）→ 可执行；操作级审批 `pii_approved` 仅影响 `require_pii`。`granted_capabilities` 为空即视为未授权（fail-closed）。

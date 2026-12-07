@@ -210,3 +210,13 @@
 ---
 
 _（本文件为 P2.6-003 验收归档：SEC-P2 PII 导出/删除 API + AUD-1 审计防篡改经审查 round1→修复→round2 pass 闭合，单元/集成测试全绿；真实 MySQL8/Redis/Celery、AUD-1 DB GRANT 真实执行、0600 POSIX、F7 迁移真实执行均标 NOT VERIFIED，未验证不计通过；不得进入 Phase 3。）_
+
+---
+
+## 十一、收口补充（CTO P2.6-003/004 收口指令 · TASK-02 N1）
+
+- **N1 修复（commit `a008bea`）**：删除流程不再在删除成功前记录 `delete_executed(completed)`；区分 `pii.delete_started`（删除前，fail-closed）/ `pii.delete_executed`（**删除成功后**）/ `pii.delete_failed`（失败）；删除成功审计失败 → 回滚删除并 `503 audit_failed`，不返回成功；重复确认幂等、终态不可变。
+- **新增测试**：backend `tests/test_pii_dsr_api.py` +4；qa `test_sec_p2_pii_api.py` +4（删除成功 / 失败 / 审计失败回滚 / 重复+终态）。
+- **复跑（Python 3.13.16；Python 3.12 本机不可用 = NOT VERIFIED）**：backend **180 passed / 3 skipped**；qa **226 passed / 2 skipped**。
+- **环境 NOT VERIFIED**：真实 MySQL8 / Redis / Celery（无 Docker）；真实 AUD-1 DB GRANT 执行；0600 POSIX；Python 3.12。
+- **Git**：本收口代码提交 `a008bea`；既有实现/审查/QA/验收提交见附录 A（`02b3862` / `52838b6` / `ff07eb9`）。**未进入 Phase 3。**

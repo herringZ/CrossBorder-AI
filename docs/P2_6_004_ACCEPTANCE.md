@@ -167,3 +167,14 @@
 ---
 
 _（本文件为 P2.6-004 验收归档：能力驱动 Adapter + 统一凭证 + Mock Client + 单元/集成测试层交付齐备；真实 Shopee Open Platform 与真实中间件项均标 NOT VERIFIED，未验证不计通过；写能力保持 DISABLED，不得进入 Phase 3。）_
+
+---
+
+## 十一、收口补充（CTO P2.6-003/004 收口指令 · TASK-03/04/05 L1/L2/L3）
+
+- **L1（commit `fffd254`）**：`resilient_call` 将 `map_error` 纳入重试 try，官方错误包络中的 rate_limit/transient 进入统一重试；不可重试错误单次抛出（fail-closed），保留精确次数/退避。
+- **L2（commit `fffd254`）**：`MockShopeeClient.calls` 记录前对敏感凭证统一脱敏（`***REDACTED***`，含 `_query` 内 `access_token`）；非敏感参数与 sign 保留。
+- **L3（commit `fffd254`）**：能力三层模型落定——平台支持（Metadata）∩ 店铺授权快照 `granted_capabilities`（**参与授权**，fail-closed）→ 可执行；`pii_approved` 仅控制未脱敏 PII；未授予/未验证/已禁用一律拒绝；Local 不推断 CB。
+- **新增测试**：backend `tests/test_shopee_adapter.py` +9；qa `test_p2_6_004_shopee_adapter.py` +5（包络重试 / 脱敏 / 授权门控 / Local-CB）。
+- **复跑（Python 3.13.16；Python 3.12 本机不可用 = NOT VERIFIED）**：backend **180 passed / 3 skipped**；qa **226 passed / 2 skipped**。
+- **NOT VERIFIED**：真实 Shopee Open Platform（Mock）、真实限流 QPS/网络超时、真实 MySQL8/Redis/Celery、Python 3.12。写能力保持 DISABLED，**未进入 Phase 3**。

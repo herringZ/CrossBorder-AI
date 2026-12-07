@@ -331,3 +331,17 @@
 - **真实限流 QPS / retry_after / 错误码明细**：官方 `rate_limit=[0,0,0]` 未公布 → 重试/退避按 Mock 注入验证，真实退避参数 **NOT VERIFIED**。
 - **真实 HTTP 客户端 / 网络超时**：本批未接真实 HTTP（Mock 以注入异常模拟超时）；真实网络超时/5xx 行为 **NOT VERIFIED**。
 - **真实 MySQL8/Redis/Celery**：本线纯 Adapter（无 DB/网络）**NOT VERIFIED**（本机无 Docker）。
+
+---
+
+## 附：P2.6-003/004 CTO 收口补充测试（2026-12-07）
+
+收口新增自动化用例（全部真实执行；内存 SQLite + Mock，无网络/真实平台）：
+
+- **N1（P2.6-003 删除审计顺序）**：backend `tests/test_pii_dsr_api.py` +4、qa `test_sec_p2_pii_api.py` +4 —— 删除成功（started+executed）、删除失败（started+failed、无 executed）、成功审计失败回滚（503、未删除）、重复确认幂等 + 终态不可变（409）。
+- **L1（重试错误包络）**：backend `tests/test_shopee_adapter.py` +3、qa `test_p2_6_004_shopee_adapter.py` +2 —— 官方错误包络 rate_limit/transient 进入统一重试、非可重试错误单次抛出。
+- **L2（Mock 凭证脱敏）**：backend +2、qa +1 —— calls 记录无明文 access_token/Secret，非敏感参数与 sign 仍可验证。
+- **L3（能力授权门控）**：backend +4、qa +2 —— granted_capabilities 参与 fail-closed 交集、不可越权升级、Local/CB 元数据差异。
+
+**真实执行结果（Python 3.13.16；3.12 不可用=NOT VERIFIED）**：backend **180 passed / 3 skipped**；qa **226 passed / 2 skipped**。
+**NOT VERIFIED**：真实 Shopee Open Platform、真实 MySQL8/Redis/Celery、AUD-1 真实 GRANT 执行、0600 POSIX、Python 3.12。

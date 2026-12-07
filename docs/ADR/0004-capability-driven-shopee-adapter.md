@@ -73,3 +73,12 @@ Shopee 首期面向台湾站（TW），需同时支持 **Local Shop（本地店�
 ---
 
 _（ADR-0004：设计定稿 → P2.6-004 实现为能力驱动 Adapter（Mock）。真实平台对接仍 NOT VERIFIED。）_
+
+---
+
+### 补充：P2.6-004 收口（L1/L2/L3，2026-12-07，commit fffd254）
+
+- **L3 能力三层模型落定**：平台支持（Metadata）∩ 店铺授权快照 `granted_capabilities`（**参与授权，fail-closed**）→ 可执行能力；`pii_approved` 仅控制未脱敏 PII 访问。`granted_capabilities` 由“只读可疑字段”改为**参与 fail-closed 门控**。
+- **L1**：错误包络中的可重试错误进入统一重试；非可重试错误不重试。
+- **L2**：`MockShopeeClient.calls` 记录脱敏，无明文 token/secret。
+- 状态维持 **Implemented (Mock)**；真实 Shopee = NOT VERIFIED。
