@@ -36,10 +36,10 @@ def _value(v) -> str:
 
 _ALLOWED: dict[StoreStatus, set[StoreStatus]] = {
     StoreStatus.UNAUTHORIZED: {StoreStatus.AUTHORIZING},
-    StoreStatus.INACTIVE: {StoreStatus.AUTHORIZING},
-    StoreStatus.ACTIVE: {StoreStatus.AUTHORIZING},          # 兼容旧状态，视为已授权可用
+    StoreStatus.INACTIVE: {StoreStatus.AUTHORIZING, StoreStatus.UNAUTHORIZED},
+    StoreStatus.ACTIVE: {StoreStatus.AUTHORIZING, StoreStatus.UNAUTHORIZED},  # 兼容旧状态
     StoreStatus.AUTHORIZING: {StoreStatus.AUTHORIZED, StoreStatus.UNAUTHORIZED},
-    StoreStatus.AUTHORIZED: {StoreStatus.EXPIRED, StoreStatus.REVOKED, StoreStatus.UNAUTHORIZED},
+    StoreStatus.AUTHORIZED: {StoreStatus.AUTHORIZING, StoreStatus.EXPIRED, StoreStatus.REVOKED, StoreStatus.UNAUTHORIZED},
     StoreStatus.EXPIRED: {StoreStatus.AUTHORIZING, StoreStatus.UNAUTHORIZED},
     StoreStatus.REVOKED: {StoreStatus.AUTHORIZING, StoreStatus.UNAUTHORIZED},
 }

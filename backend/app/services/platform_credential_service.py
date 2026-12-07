@@ -38,6 +38,10 @@ class InvalidCredentialStatusTransition(CredentialError):
     pass
 
 
+class CredentialUnusableError(CredentialError):
+    """凭证不可用（已 revoke/invalid），拒绝使用。"""
+
+
 def _value(v) -> str:
     return v.value if hasattr(v, "value") else str(v)
 
@@ -164,9 +168,32 @@ class PlatformCredentialService:
         self.session.flush()
 
     def get_plaintext_internal(self, account_id: int, credential_type: CredentialType) -> str | None:
-        """读取明文 token：**仅供服务端内部使用（如刷新），禁止日志/响应/DTO 外传**。"""
+        """读取明文 token：**仅供服务端内部使用（如刷新），禁止日志/响应/DTO 外传**。
+
+        已 revoke/invalid 的凭证 **不可用**，抛 CredentialUnusableError（解绑后立即拒绝使用）。
+        """
         cred = self._get_or_none(account_id, credential_type)
-        return cred.secret_value if cred is not None else None
+        if cred is None:
+            return None
+        if _value(cred.status) in (AccountStatus.REVOKED.value, AccountStatus.INVALID.value):
+            raise CredentialUnusableError("凭证不可用")
+        return cred.secret_value
+
+    def revoke_account_credentials(self, account_id: int, *, purge_secret: bool = True) -> int:
+        """解绑：将账号所有凭证置 REVOKED，并可清除敏感值（secret 置空，库内加密空串）。
+
+        返回处理的凭证数量。解绑后这些凭证立即不可用（get_plaintext_internal 抛错）。
+        """
+        self._account(account_id)
+        creds = self.repo.list_for_account(account_id)
+        now = datetime.utcnow()
+        for cred in creds:
+            cred.status = AccountStatus.REVOKED
+            cred.rotated_at = now
+            if purge_secret:
+                cred.secret_value = ""  # EncryptedString 存空串；明文值已删除
+        self.session.flush()
+        return len(creds)
 
     def get_status(self, account_id: int, *, now: datetime | None = None) -> list[CredentialDTO]:
         """安全视图：仅状态/到期/掩码；绝不含明文。"""

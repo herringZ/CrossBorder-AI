@@ -173,14 +173,16 @@ def test_store_authorization_state_machine(engine) -> None:
         assert dto.status == "authorized"
         store = s.get(Store, STORE_A)
         assert store.merchant_id == "M123" and store.shop_type == ShopType.CROSS_BORDER
-        with pytest.raises(InvalidAuthorizationTransition):
-            svc.begin_authorization(STORE_A)  # AUTHORIZED 不能直接回 AUTHORIZING
+        # AUTHORIZED -> EXPIRED 合法；终态 REVOKED 不能再 begin
         assert svc.mark_expired(STORE_A).status == "expired"
         assert svc.reauthorize(STORE_A).status == "authorizing"
         assert svc.mark_authorized(STORE_A).status == "authorized"
         assert svc.revoke(STORE_A).status == "revoked"
         assert svc.reauthorize(STORE_A).status == "authorizing"
         assert svc.unbind(STORE_A).status == "unauthorized"
+        # 非法：终态后非法流转（如 UNAUTHORIZED 直接 mark_authorized）
+        with pytest.raises(InvalidAuthorizationTransition):
+            svc.mark_authorized(STORE_A)
 
 
 def test_store_authorization_cross_tenant_and_not_found(engine) -> None:
