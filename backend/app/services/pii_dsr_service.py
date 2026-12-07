@@ -113,11 +113,60 @@ class PiiDsrService:
                 detail=detail,
             )
         except Exception as exc:  # noqa: BLE001 - 审计失败一律 fail-closed
-            try:
-                self.session.rollback()
-            except Exception:  # noqa: BLE001
-                pass
+            self._safe_rollback()
             raise AuditFailedError("审计写入失败") from exc
+
+    # ---------- 事务策略（OBS-1） ----------
+    def _safe_rollback(self) -> None:
+        """回滚当前会话；异常环境（如连接已断）下也不抛出，用于失败兜底。"""
+        try:
+            self.session.rollback()
+        except Exception:  # noqa: BLE001 - 回滚兜底不得掩盖原始失败
+            pass
+
+    def _record_execution_failure(
+        self, req_id: int, *, is_export: bool, exc: Exception
+    ) -> None:
+        """OBS-1 显式事务策略：执行失败 -> 先回滚原事务，再在**独立事务**置 FAILED + 记失败审计。
+
+        安全不变量：
+        - **先 `rollback()` 丢弃失败事务中的一切未提交变更**——尤其是 `delete_subject_pii`
+          在 flush 后可能残留的**部分 PII 删除**（buyer_name/phone/address 已置空、status=PURGED）。
+          绝不在同一失败事务里继续写、绝不 `commit()` 部分删除（避免「部分删除 + DSR=FAILED」不一致）。
+        - 回滚后在干净的新事务中把 DSR 置 `FAILED` 并写 `<action>_failed`（fail-closed）。
+        - 删除流程的 `delete_started` 已在**独立事务中先行提交**（见 `_execute_delete`），
+          回滚不会丢失该审计，N1 顺序（started -> failed，且无 executed）得以保持。
+        - 若失败状态/失败审计本身写入失败：再次回滚并抛 `AuditFailedError`（503），
+          绝不伪造成功，也不静默吞掉审计失败。
+        """
+        self._safe_rollback()
+
+        failed_action = "pii.export_failed" if is_export else "pii.delete_failed"
+        try:
+            # 回滚可能使 ORM 实例过期；用主键在干净事务中取回权威行再更新终态。
+            target = self.session.get(PiiDsrRequest, req_id)
+            if target is None:
+                raise RuntimeError("DSR 请求在执行失败回滚后不可见")
+            target.status = DsrStatus.FAILED
+            target.result = {
+                "error": type(exc).__name__,
+                "at": datetime.utcnow().isoformat(),
+            }
+            self.audit.record(
+                failed_action,
+                organization_id=self.context.organization_id,
+                actor_user_id=self.context.user_id,
+                object_type="pii_dsr_request",
+                object_id=target.id,
+                result=AuditResult.FAILURE,
+                detail={"status": "failed", "error": type(exc).__name__},
+            )
+            self.session.commit()
+        except AuditFailedError:
+            raise
+        except Exception as audit_exc:  # noqa: BLE001 - 失败审计/持久化失败 -> fail-closed 503
+            self._safe_rollback()
+            raise AuditFailedError("审计写入失败") from audit_exc
 
     # ---------- 归属校验 ----------
     def _ensure_store_in_org(self, store_id: int) -> None:
@@ -432,7 +481,7 @@ class PiiDsrService:
         # maker-checker：申请人 != 审批人
         self._ensure_maker_checker(req, approval)
 
-        # F4：pending -> approved -> executing -> completed
+        # F4：pending -> approved（executing 由具体执行器在各自事务边界内设置）
         if req.status == DsrStatus.PENDING:
             req.status = DsrStatus.APPROVED
             req.decided_at = req.decided_at or datetime.utcnow()
@@ -448,42 +497,30 @@ class PiiDsrService:
             detail={"approval_id": req.approval_id, "store_id": req.store_id},
         )
 
-        req.status = DsrStatus.EXECUTING
-        self.session.flush()
+        # 保留执行前的稳定标识（rollback 可能使 ORM 实例过期）。
+        is_export = req.action == DsrAction.EXPORT
+        req_id = req.id
 
         download_token: str | None = None
         try:
-            if req.action == DsrAction.EXPORT:
+            if is_export:
+                req.status = DsrStatus.EXECUTING
+                self.session.flush()
                 result, download_token = self._execute_export(req)
             else:
                 result = self._execute_delete(req)
         except AuditFailedError:
             # F3：成功审计失败 -> 删文件 + 回滚（不置 completed）-> fail-closed 503
-            self._remove_file(
-                self._export_file_path(req) if req.action == DsrAction.EXPORT else None
-            )
-            try:
-                self.session.rollback()
-            except Exception:  # noqa: BLE001
-                pass
+            if is_export:
+                self._remove_file(self._export_file_path(req))
+            self._safe_rollback()
             raise
-        except Exception as exc:  # noqa: BLE001 - 执行失败可追踪（终态 failed）+ 清理文件
-            self._remove_file(self._export_file_path(req) if req.action == DsrAction.EXPORT else None)
-            req.status = DsrStatus.FAILED
-            req.result = {"error": type(exc).__name__, "at": datetime.utcnow().isoformat()}
-            try:
-                self.audit.record(
-                    "pii.export_failed" if req.action == DsrAction.EXPORT else "pii.delete_failed",
-                    organization_id=self.context.organization_id,
-                    actor_user_id=self.context.user_id,
-                    object_type="pii_dsr_request",
-                    object_id=req.id,
-                    result=AuditResult.FAILURE,
-                    detail={"status": "failed", "error": type(exc).__name__},
-                )
-            except Exception:  # noqa: BLE001
-                pass
-            self.session.commit()
+        except Exception as exc:  # noqa: BLE001 - 执行失败：先回滚，再按显式事务策略置 FAILED
+            # OBS-1：绝不在 delete_subject_pii 已 flush 部分变更后先 commit 再抛错。
+            # 先回滚（丢弃任何部分变更），再在独立事务置 FAILED + 记 delete_failed（fail-closed）。
+            if is_export:
+                self._remove_file(self._export_file_path(req))
+            self._record_execution_failure(req_id, is_export=is_export, exc=exc)
             raise DsrError("执行失败，请联系管理员") from exc
 
         req.status = DsrStatus.COMPLETED
@@ -582,17 +619,32 @@ class PiiDsrService:
     def _execute_delete(self, req: PiiDsrRequest) -> dict:
         # N1：明确区分「删除开始 / 删除成功 / 删除失败」审计事件；
         #   delete_executed(completed) 必须在**实际删除成功之后**记录，绝不在删除前写「已完成」。
+        # OBS-1：本方法把删除拆成「开始审计（独立提交）」与「实际删除事务」两段，
+        #   使删除失败时可在 confirm 中**先回滚删除事务**（丢弃 delete_subject_pii 已 flush 的
+        #   部分 PII 删除）再在独立事务置 FAILED，且不丢失 delete_started 审计（N1 顺序保持）。
+
         # 1) delete_started：先审计（fail-closed）——审计失败则不执行删除。
+        #    在**独立事务**中提交，确保后续删除事务回滚时该「开始」事件仍持久保留。
         self._audit_or_fail(
             "pii.delete_started",
             object_id=req.id,
             detail={"store_id": req.store_id, "external_order_id": req.external_order_id},
         )
-        # 2) 实际删除（复用 PiiService.delete_subject_pii；不绕过加密与保留策略）。
-        #    失败/目标不存在 -> 抛异常，由 confirm 失败分支记 pii.delete_failed（此处不写 executed）。
+        try:
+            self.session.commit()
+        except Exception as commit_exc:  # noqa: BLE001 - 提交「开始」审计失败 -> fail-closed 503
+            self._safe_rollback()
+            raise AuditFailedError("审计写入失败") from commit_exc
+
+        # 2) 进入 executing 后实际删除（复用 PiiService.delete_subject_pii；不绕过加密与保留策略）。
+        #    该调用内部会 flush 部分变更（清空加密 PII 字段并置 PURGED）；若之后抛异常，
+        #    confirm 的失败分支会先回滚本事务，绝不把这份「部分删除」commit 出去。
+        req.status = DsrStatus.EXECUTING
+        self.session.flush()
         deleted = self.pii.delete_subject_pii(req.store_id, req.external_order_id)
         if not deleted:
             raise DsrNotFound("目标订单 PII 不存在")
+
         # 3) 删除成功后再记录 delete_executed(completed)（fail-closed）：
         #    若此审计失败 -> AuditFailedError -> confirm 回滚（撤销删除）并 503，不返回成功。
         self._audit_or_fail(

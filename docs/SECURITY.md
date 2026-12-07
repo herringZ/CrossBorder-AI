@@ -171,6 +171,16 @@
 - **不绕过加密与保留策略**：删除经 `PiiService.delete_subject_pii`（清空 `EncryptedString` 字段并置 `PURGED`）；90 天自动清理生产禁用开关保持默认关闭，本批不改其启用逻辑。
 - 验证：以合成数据单测验证（`tests/test_pii_dsr_api.py`，含 F1–F7 正向/负向用例）；**真实 MySQL8/Redis 运行 = NOT VERIFIED**（无 Docker）。
 
+### 6.5.1 删除流程事务一致性整改（OBS-1，P2.6-005）
+
+- **收敛的遗留缺陷（OBS-1，源自 P2.6-003/004 收口观察）**：`confirm` 通用 `except Exception` 分支曾在 `PiiService.delete_subject_pii` 已 `flush()` 部分变更（清空加密 PII 字段并置 `PURGED`）后**先 `commit()` 再抛错**，极端边界可能留下「**部分删除 + DSR=FAILED**」不一致。
+- **整改（仅改 `app/services/pii_dsr_service.py`）——显式事务策略**：
+  1. **先回滚、再置终态**：执行失败时先 `rollback()` 丢弃失败事务中的一切未提交变更（**尤其是部分 PII 删除**），绝不在同一失败事务里继续写、绝不 `commit()` 部分删除；随后在**独立（干净）事务**中把 DSR 置 `FAILED` 并写脱敏 `result` + `<action>_failed` 审计（`_record_execution_failure`）。
+  2. **N1 顺序保持**：`delete_started` 在**独立事务中先行提交**，故删除事务回滚不丢失「删除开始」审计；成功仅在实际删除后记 `delete_executed`；失败记 `delete_failed`，**绝不在删除成功前写 executed**。
+  3. **审计失败 fail-closed**：`delete_started`/`delete_executed`/失败审计任一写入失败 → 拒绝执行或 `503 audit_failed`，**不伪造成功**、不静默吞掉审计失败。
+  4. **失败一致性**：失败后真正的 PII 状态与 `DSR=FAILED` 一致；`result`/审计 detail 仅含错误类型名，无 PII 明文。
+- **验证**：`backend/tests/test_pii_dsr_api.py` 与 `qa/test_sec_p2_pii_api.py` 各新增 8 类（9 个）OBS-1 用例：删除前异常 / flush 后异常（核心回归锁）/ 删除后审计失败 / 失败状态一致性 / 重复幂等 / 跨租户拒绝 / 未审批拒绝 / N1 回归（成功+失败）。核心用例在**移除 `rollback()`（复现旧行为）时必失败**、恢复后通过，证明真实覆盖缺陷。全量 backend 189 passed / qa 235 passed，0 失败；**真实 MySQL8/Redis/Celery、Python 3.12 = NOT VERIFIED**（无 Docker）。详见 [`P2_6_005_ACCEPTANCE.md`](P2_6_005_ACCEPTANCE.md)。
+
 ### 6.6 AUD-1 审计防篡改（DB 层，P2.6-003 / T4）
 
 - **应用运行账号对 `audit_logs` 仅 SELECT/INSERT，禁止 UPDATE/DELETE**（DB GRANT）。参考脚本：[`backend/alembic/audit_grants.sql`](../backend/alembic/audit_grants.sql)。
@@ -222,6 +232,7 @@
 | PII 导出/删除受控 API（SEC-P2）：端点/权限/maker-checker/幂等/短时下载/一次性/fail-closed/无明文 | **已验证逻辑**（pytest `test_pii_dsr_api.py`）；真实 MySQL8/Redis **NOT VERIFIED** |
 | AUD-1：应用账号对 audit_logs 仅 SELECT/INSERT、禁 UPDATE/DELETE、逐表最小授权、账号分离 | **脚本+文档已交付 + 单测语义断言**（无库级 UPDATE/DELETE 授权、audit_logs 仅 SELECT/INSERT）；真实 MySQL 8 权限/篡改 **NOT VERIFIED** |
 | PII DSR 导出明文受限落盘(0600)/惰性清理/失败删文件、审计先于持久化、状态反映 approved、confirm_token 绑定发起人、限流 429（F1–F7） | **已验证逻辑**（pytest 正/负向用例）；真实 MySQL8/Redis **NOT VERIFIED** |
+| P2.6-005 OBS-1 删除事务一致性：失败先回滚（不提交部分删除）+ 独立事务置 FAILED/记 delete_failed（fail-closed）、N1 顺序保持 | **已验证逻辑**（pytest：backend `test_pii_dsr_api.py`、qa `test_sec_p2_pii_api.py` 各 8 类/9 用例，含修复前必失败的核心回归锁）；真实 MySQL8/Redis、Python 3.12 **NOT VERIFIED** |
 | SEC-1 成员实时校验：JWT role/org 不可信（以 DB 为准） | **已验证**（pytest `test_membership_enforcement.py`） |
 | SEC-1 禁用/退组/角色降级即时生效 | **已验证**（pytest） |
 | SEC-1 组织不存在 404 / 组织非激活 403 / 伪造 X-Organization-Id 忽略 | **已验证**（pytest） |

@@ -818,3 +818,234 @@ def test_delete_repeat_confirm_idempotent_and_terminal_immutable(client, engine)
     assert c3.status_code == 409, c3.text
 
 
+# --------------------------------------------------------------------------- #
+# 15) P2.6-005 OBS-1：删除流程事务一致性（8 类）
+#     - 删除前异常 / flush 后异常 / 删除后审计失败 / 删除失败状态一致性
+#     - 重复幂等 / 跨租户拒绝 / 未审批拒绝 / N1 回归（成功 + 失败）
+#   核心不变量：绝不在 delete_subject_pii 已 flush 部分变更后先 commit 再抛错；
+#   异常先 rollback（丢弃部分删除），再在独立事务置 FAILED + 记 delete_failed（fail-closed）。
+# --------------------------------------------------------------------------- #
+def _audit_actions(session: Session) -> list[str]:
+    return [a.action for a in session.execute(select(AuditLog)).scalars()]
+
+
+def test_obs1_delete_pre_delete_exception_no_partial(client, engine, monkeypatch) -> None:
+    """① 删除前异常：删除后端在任何 PII 改动前抛错 -> PII 完整保留、DSR=failed、started+failed 有、executed 无。"""
+    from app.services.pii_service import PiiService
+
+    r = _create_delete(client, idem="obs1-pre")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+
+    def _boom(self, *a, **k):
+        raise RuntimeError("delete backend down before mutation")
+
+    monkeypatch.setattr(PiiService, "delete_subject_pii", _boom)
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 400, c.text
+    with Session(engine) as s:
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status != PIIStatus.PURGED
+        assert row.buyer_name == SECRET_NAME and row.buyer_phone == SECRET_PHONE
+        assert s.get(PiiDsrRequest, body["id"]).status.value == "failed"
+        acts = _audit_actions(s)
+        assert "pii.delete_started" in acts
+        assert "pii.delete_failed" in acts
+        assert "pii.delete_executed" not in acts
+
+
+def test_obs1_delete_flush_then_exception_rolls_back_partial(client, engine, monkeypatch) -> None:
+    """② flush 后异常（OBS-1 核心）：delete_subject_pii 已 flush 部分 PII 删除后再抛错
+    -> 必须先回滚（PII 完整恢复），绝不 commit 部分删除；DSR=failed、started+failed 有、executed 无。
+    该用例在修复前会失败：旧通用 except 会先 commit 部分删除再抛错（部分删除 + DSR=FAILED 不一致）。"""
+    from app.services.pii_service import PiiService
+
+    r = _create_delete(client, idem="obs1-flush")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+
+    def _partial_then_boom(self, store_id, external_order_id):
+        obj = self.repo.get_by_order(store_id, external_order_id)
+        # 复现 delete_subject_pii 的「部分删除 + flush」——OBS-1 的关键前置
+        obj.buyer_name = None
+        obj.buyer_phone = None
+        obj.buyer_address = None
+        obj.status = PIIStatus.PURGED
+        self.session.flush()
+        raise RuntimeError("delete backend down after partial flush")
+
+    monkeypatch.setattr(PiiService, "delete_subject_pii", _partial_then_boom)
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 400, c.text
+    with Session(engine) as s:
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        # 关键断言：部分删除必须被回滚，PII 不得处于「部分删除」状态
+        assert row.status != PIIStatus.PURGED, "OBS-1：不得 commit 部分删除"
+        assert row.buyer_name == SECRET_NAME
+        assert row.buyer_phone == SECRET_PHONE
+        assert row.buyer_address == SECRET_ADDR
+        assert s.get(PiiDsrRequest, body["id"]).status.value == "failed"
+        acts = _audit_actions(s)
+        assert "pii.delete_started" in acts
+        assert "pii.delete_failed" in acts
+        assert "pii.delete_executed" not in acts
+
+
+def test_obs1_delete_executed_audit_failure_failclosed_rolls_back(client, engine, monkeypatch) -> None:
+    """③ 删除后审计失败：删除成功但 delete_executed 审计失败 -> 503 audit_failed、回滚删除、不 completed、无 executed。"""
+    r = _create_delete(client, idem="obs1-execaudit")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+
+    orig = AuditService.record
+
+    def _sel(self, action, *a, **k):
+        if action == "pii.delete_executed":
+            raise RuntimeError("audit down on delete executed")
+        return orig(self, action, *a, **k)
+
+    monkeypatch.setattr(AuditService, "record", _sel)
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 503 and c.json()["code"] == "audit_failed"
+    with Session(engine) as s:
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status != PIIStatus.PURGED and row.buyer_name == SECRET_NAME
+        assert s.get(PiiDsrRequest, body["id"]).status.value != "completed"
+        assert "pii.delete_executed" not in _audit_actions(s)
+
+
+def test_obs1_delete_failure_state_consistency(client, engine, monkeypatch) -> None:
+    """④ 删除失败状态一致性：DSR=failed、result 记录 error 类型且不含 PII 明文、completed_at 为空。"""
+    import json as _json
+    from app.services.pii_service import PiiService
+
+    r = _create_delete(client, idem="obs1-consistency")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+
+    def _boom(self, *a, **k):
+        raise RuntimeError("delete down")
+
+    monkeypatch.setattr(PiiService, "delete_subject_pii", _boom)
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 400, c.text
+    with Session(engine) as s:
+        req = s.get(PiiDsrRequest, body["id"])
+        assert req.status.value == "failed"
+        assert req.completed_at is None
+        assert req.result and req.result.get("error") == "RuntimeError"
+        blob = _json.dumps(req.result, ensure_ascii=False)
+        assert SECRET_NAME not in blob and SECRET_PHONE not in blob and SECRET_ADDR not in blob
+
+
+def test_obs1_delete_repeat_confirm_idempotent(client, engine) -> None:
+    """⑤ 重复幂等：删除 completed 后重复 confirm -> 200 completed，不再执行（仅一次 delete_executed）。"""
+    r = _create_delete(client, idem="obs1-repeat")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+    c1 = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c1.status_code == 200 and c1.json()["status"] == "completed"
+    c2 = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c2.status_code == 200 and c2.json()["status"] == "completed"
+    with Session(engine) as s:
+        assert _audit_actions(s).count("pii.delete_executed") == 1
+
+
+def test_obs1_delete_cross_tenant_rejected(client) -> None:
+    """⑥ 跨租户拒绝：org B 身份读取 org A 的删除 DSR 或对 org A store 发起删除 -> 403。"""
+    r = _create_delete(client, idem="obs1-cross-src")
+    dsr_id = r.json()["id"]
+    g = client.get(
+        f"/api/v1/pii/deletion-requests/{dsr_id}",
+        headers=hdr(ORG_B, USER_A_OWNER, "owner"),
+    )
+    assert g.status_code == 403, g.text
+    r2 = client.post(
+        "/api/v1/pii/deletion-requests",
+        json={"store_id": STORE_A, "external_order_id": ORDER_ID, "reason": "x"},
+        headers={**hdr(ORG_B, USER_A_OWNER, "owner"), "Idempotency-Key": "obs1-cross"},
+    )
+    assert r2.status_code == 403, r2.text
+
+
+def test_obs1_delete_without_approval_rejected(client, engine) -> None:
+    """⑦ 未审批拒绝：未审批直接 confirm 删除 -> 403 approval_required，PII 不删除、DSR 不 completed。"""
+    r = _create_delete(client, idem="obs1-noappr")
+    body = r.json()
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 403, c.text
+    assert c.json().get("code") == "approval_required"
+    with Session(engine) as s:
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status != PIIStatus.PURGED
+        assert s.get(PiiDsrRequest, body["id"]).status.value != "completed"
+
+
+def test_obs1_n1_success_order(client, engine) -> None:
+    """⑧a N1 回归（成功）：started 在 executed 之前；executed 仅在删除成功后；PII 已 PURGED。"""
+    r = _create_delete(client, idem="obs1-n1-ok")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 200 and c.json()["status"] == "completed"
+    with Session(engine) as s:
+        acts = _audit_actions(s)
+        assert "pii.delete_started" in acts and "pii.delete_executed" in acts
+        assert acts.index("pii.delete_started") < acts.index("pii.delete_executed")
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status == PIIStatus.PURGED
+
+
+def test_obs1_n1_failure_order(client, engine, monkeypatch) -> None:
+    """⑧b N1 回归（失败）：started -> failed，且绝无 executed；删除失败不产生「已完成」审计。"""
+    from app.services.pii_service import PiiService
+
+    r = _create_delete(client, idem="obs1-n1-fail")
+    body = r.json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+
+    def _boom(self, *a, **k):
+        raise RuntimeError("delete down")
+
+    monkeypatch.setattr(PiiService, "delete_subject_pii", _boom)
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 400, c.text
+    with Session(engine) as s:
+        acts = _audit_actions(s)
+        assert "pii.delete_started" in acts and "pii.delete_failed" in acts
+        assert "pii.delete_executed" not in acts
+        assert acts.index("pii.delete_started") < acts.index("pii.delete_failed")
+
+
