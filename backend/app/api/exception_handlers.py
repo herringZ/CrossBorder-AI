@@ -8,6 +8,27 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.adapters.platforms.shopee.exceptions import (
+    AuthenticationError as AdapterAuthenticationError,
+)
+from app.adapters.platforms.shopee.exceptions import (
+    CapabilityNotSupportedError,
+    CapabilityRequiresApprovalError,
+    NotFoundError as AdapterNotFoundError,
+)
+from app.adapters.platforms.shopee.exceptions import (
+    PermissionDeniedError as AdapterPermissionDeniedError,
+)
+from app.adapters.platforms.shopee.exceptions import (
+    RateLimitError as AdapterRateLimitError,
+)
+from app.adapters.platforms.shopee.exceptions import ShopeeAdapterError
+from app.adapters.platforms.shopee.exceptions import (
+    TransientError as AdapterTransientError,
+)
+from app.adapters.platforms.shopee.exceptions import (
+    ValidationError as AdapterValidationError,
+)
 from app.security.approval import ApprovalRequiredError
 from app.security.errors import (
     AuditFailedError,
@@ -18,6 +39,38 @@ from app.security.membership import OrganizationNotFoundError
 from app.security.tenant import TenantAccessError
 from app.services.approval_service import InvalidApprovalTransition
 from app.services.rate_limit import RateLimitedError
+from app.services.shopee_biz_access import (
+    BizCredentialUnavailable,
+    BizResourceNotFound,
+    BizStoreNotAuthorized,
+    BizStoreNotFound,
+)
+
+
+def _adapter_error_response(exc: ShopeeAdapterError) -> JSONResponse:
+    """把 Adapter 语义异常映射为 HTTP 状态码（优先级从具体到宽泛；无敏感细节）。"""
+    if isinstance(exc, CapabilityNotSupportedError):
+        status, code = 403, "capability_not_supported"
+    elif isinstance(exc, CapabilityRequiresApprovalError):
+        status, code = 403, "capability_requires_approval"
+    elif isinstance(exc, AdapterPermissionDeniedError):
+        status, code = 403, "permission_denied"
+    elif isinstance(exc, AdapterAuthenticationError):
+        status, code = 401, "credential_invalid"
+    elif isinstance(exc, AdapterValidationError):
+        status, code = 422, "validation_error"
+    elif isinstance(exc, AdapterNotFoundError):
+        status, code = 404, "not_found"
+    elif isinstance(exc, AdapterRateLimitError):
+        status, code = 429, "rate_limited"
+    elif isinstance(exc, AdapterTransientError):
+        status, code = 503, "upstream_unavailable"
+    else:
+        status, code = 502, "upstream_error"
+    return JSONResponse(
+        status_code=status,
+        content={"detail": exc.message or code, "code": code},
+    )
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -93,3 +146,48 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=429,
             content={"detail": str(exc) or "请求过于频繁", "code": "rate_limited"},
         )
+
+    # --- P2.6-BIZ 只读业务 API 错误映射 ---
+    @app.exception_handler(BizStoreNotFound)
+    async def _handle_biz_store_not_found(
+        request: Request, exc: BizStoreNotFound
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=404, content={"detail": str(exc) or "店铺不存在", "code": "not_found"}
+        )
+
+    @app.exception_handler(BizResourceNotFound)
+    async def _handle_biz_resource_not_found(
+        request: Request, exc: BizResourceNotFound
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=404, content={"detail": str(exc) or "资源不存在", "code": "not_found"}
+        )
+
+    @app.exception_handler(BizStoreNotAuthorized)
+    async def _handle_biz_store_not_authorized(
+        request: Request, exc: BizStoreNotAuthorized
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": str(exc) or "店铺未授权", "code": "store_not_authorized",
+            },
+        )
+
+    @app.exception_handler(BizCredentialUnavailable)
+    async def _handle_biz_credential_unavailable(
+        request: Request, exc: BizCredentialUnavailable
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=401,
+            content={
+                "detail": str(exc) or "店铺凭证不可用", "code": "credential_unavailable",
+            },
+        )
+
+    @app.exception_handler(ShopeeAdapterError)
+    async def _handle_shopee_adapter_error(
+        request: Request, exc: ShopeeAdapterError
+    ) -> JSONResponse:
+        return _adapter_error_response(exc)

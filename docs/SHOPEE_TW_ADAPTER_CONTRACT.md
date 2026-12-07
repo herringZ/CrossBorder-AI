@@ -420,3 +420,62 @@ dto/{__init__,common,product,order,inventory}.py
 - **L1 重试**：`resilient_call` 将 `map_error` 纳入重试 try；官方「错误包络」中的 `RateLimitError/TransientError` 亦进入统一退避重试；鉴权/权限/参数/未找到等不可重试错误立即抛出（fail-closed），保留精确次数/退避。
 - **L2 脱敏**：`MockShopeeClient.calls` 落记录前对 `access_token/secret/authorization/partner_key/api_key` 等脱敏（`***REDACTED***`，含 `_query` 内）；非敏感参数保留。
 - **L3 授权门控（三层模型）**：平台支持（`CapabilityRegistry` 元数据）∩ 店铺授权快照 `granted_capabilities`（**参与授权**，fail-closed）→ 可执行；操作级审批 `pii_approved` 仅影响 `require_pii`。`granted_capabilities` 为空即视为未授权（fail-closed）。
+
+---
+
+## 14. P2.6-BIZ 只读业务层实现记录（Service + REST，Mock 可运行）
+
+> 位置：`backend/app/services/shopee_biz_access.py`、`backend/app/services/catalog_query_service.py`、
+> `backend/app/api/{products,orders,inventory}.py`、`backend/app/api/biz_deps.py`、`backend/app/api/schemas/biz.py`。
+> **不修改本契约 §13 的 Adapter 冻结实现**；BIZ 仅在其上组合「API → Service → 上下文解析 → Adapter」。
+
+### 14.1 分层与边界
+
+```
+Router(products/orders/inventory)         # Query/response_model 校验；仅 GET
+  └─ CatalogQueryService                  # 只读业务 Service（复用 Product/Order/InventoryService）
+       └─ resolve_biz_access()            # org/store/account/credential → ShopAuthorizationContext + Adapter
+            └─ ShopeeShopAdapter          # §6/§13 冻结抽象；入口 require(cap) fail-closed
+```
+
+- Router **不直调** Shopee Client/SDK；业务只依赖 `ShopeeShopAdapter` 抽象与既有域服务（`services/{product,order,inventory}.py`）。
+- Local/CB 差异：`shop_type → Adapter` 用字典元数据映射（`_ADAPTER_CLASSES`），无 `if shop_type` 分支；差异仍由 `CapabilityRegistry` 元数据驱动。
+
+### 14.2 运行期如何填充 `granted_app_permissions` / `granted_capabilities`
+
+契约 §5 约定 `granted_app_permissions` 来自“配置/管理层”（Shopee v2 无 OAuth scope 字符串）。BIZ 落地口径：
+
+- `granted_app_permissions` = `PlatformCredential.scopes` 解析（店铺授权权限快照，管理端在授权时写入）；
+  若为空则回退环境变量 `SHOPEE_GRANTED_APP_PERMISSIONS`（平台 App Console 已获批 API 权限，逗号/空格分隔）；
+  **两者皆空 -> 空权限集 -> 所有读能力 fail-closed**（安全默认）。
+- `granted_capabilities` = `CapabilityRegistry.resolve(shop_type, region, granted_app_permissions).granted` 快照；
+  随后 Adapter 入口按三层模型再次 fail-closed 门控（契约 §13.4）。
+
+### 14.3 多租户与越权（服务端强制）
+
+- `TenantContext` 由 SEC-1 实时成员校验产生，**org 不接受客户端输入**。
+- `StoreRepository`（`TenantScopedRepository`）取店：跨租户 -> `TenantAccessError`（403），不存在 -> 404。
+- 每次平台调用绑定该店 `ShopIdentity.shop_id`（`get_shop_order/...` 均按 shop 授权），商品/订单/SKU ID 无法跨店铺；跨店/不存在资源 -> 404。
+- 凭证：Adapter 仅持 `AccessTokenRef`；明文 token 仅 `ShopeeCredentialProvider` 内部解引用签名，不进 DTO/日志/响应。
+
+### 14.4 Adapter 状态错误 -> HTTP 映射（BIZ）
+
+| Adapter 语义异常 | HTTP | code |
+|---|---|---|
+| `CapabilityNotSupportedError`（未授权/未验证/禁用） | 403 | `capability_not_supported` |
+| `CapabilityRequiresApprovalError` | 403 | `capability_requires_approval` |
+| `PermissionDeniedError` | 403 | `permission_denied` |
+| `AuthenticationError`/`CredentialMissingError` | 401 | `credential_invalid` |
+| `ValidationError`（如订单时间窗 >15 天） | 422 | `validation_error` |
+| `NotFoundError` | 404 | `not_found` |
+| `RateLimitError` | 429 | `rate_limited` |
+| `TransientError`（超时/5xx） | 503 | `upstream_unavailable` |
+| 其他 `UpstreamError` | 502 | `upstream_error` |
+
+BIZ 领域错误：`BizStoreNotFound/BizResourceNotFound -> 404`；`BizStoreNotAuthorized -> 409 store_not_authorized`；`BizCredentialUnavailable -> 401 credential_unavailable`。
+
+### 14.5 只读与 PII
+
+- 业务路由**仅 GET**；无写端点/写调用（Phase 3 写能力未进入）。
+- 订单收件人地址**默认脱敏**（`***MASKED***`）；BIZ API 不暴露未脱敏明文参数；响应序列化剔除 `raw` 原始块，仅投影声明字段，无 token/secret。
+- **真实 Shopee = NOT VERIFIED**：默认低层客户端为 `MockShopeeClient`，响应带 mock 标记；真实数据/限流/错误码未联调。

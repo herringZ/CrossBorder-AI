@@ -345,3 +345,48 @@
 
 **真实执行结果（Python 3.13.16；3.12 不可用=NOT VERIFIED）**：backend **180 passed / 3 skipped**；qa **226 passed / 2 skipped**。
 **NOT VERIFIED**：真实 Shopee Open Platform、真实 MySQL8/Redis/Celery、AUD-1 真实 GRANT 执行、0600 POSIX、Python 3.12。
+
+---
+
+## 12. P2.6-BIZ 只读业务 API 测试覆盖（Backend 自测，已真实运行）
+
+> 任务：P2.6-BIZ（商品/订单/库存只读 Service + REST）。新增 `backend/tests/test_biz_api.py`（**26 项，全部通过**），
+> 内存 SQLite + `MockShopeeClient`（无网络）；**未删除任何既有用例**。QA 侧独立用例可在后续批次增补（本批 Backend 主责实现 + 单测）。
+
+### 12.1 场景覆盖矩阵（对照任务验收要求，逐项真实断言）
+
+| 验收要求 | 关键用例（`backend/tests/test_biz_api.py`） | 状态 |
+|---|---|---|
+| 正常查 / 分页 | `test_products_list_and_pagination`、`test_inventory_list` | ✅ |
+| 状态筛选 | `test_products_status_filter_passed_to_adapter`（断言 item_status 进入 Adapter 请求参数） | ✅ |
+| 名称或 ID 过滤 | `test_products_item_id_filter`、`test_products_keyword_name_filter` | ✅ |
+| 商品详情 / 不存在 | `test_product_detail`、`test_product_detail_not_found_404` | ✅ |
+| 订单列表 / 时间窗（≤15 天） | `test_orders_list_within_window`、`test_orders_time_range_over_15_days_422` | ✅ |
+| 订单详情 PII 脱敏 / 不存在 | `test_order_detail_pii_masked`、`test_order_detail_not_found_404` | ✅ |
+| 库存详情 / SKU 查询 | `test_inventory_item`、`test_inventory_by_sku_and_not_found` | ✅ |
+| 店铺不存在 404 | `test_store_not_found_404` | ✅ |
+| 跨租户拒绝 403 | `test_cross_tenant_store_forbidden_403` | ✅ |
+| 店铺未授权 409 | `test_store_not_authorized_409` | ✅ |
+| ID 越权（跨店/不存在 404） | `test_product_detail_not_found_404`、`test_order_detail_not_found_404` | ✅ |
+| 凭证失效 401 | `test_credential_revoked_401` | ✅ |
+| 能力未授予 403 | `test_capability_not_granted_order_403` | ✅ |
+| 未验证 403 | `test_capability_unverified_403` | ✅ |
+| 禁用 403 | `test_capability_disabled_403` | ✅ |
+| 限流 429 | `test_upstream_rate_limit_429` | ✅ |
+| 超时 503 | `test_upstream_timeout_503` | ✅ |
+| Secret 不泄露 | `test_no_secret_leak_in_responses` | ✅ |
+| 只读（无写能力）/ 未认证 / 参数校验 | `test_write_methods_absent`（POST/PUT/DELETE/PATCH→405）、`test_products_require_auth_401`、`test_products_page_size_validation` | ✅ |
+
+### 12.2 真实运行结果（复跑证据）
+
+| 命令 | 结果 |
+|---|---|
+| `cd backend ; .\.venv\Scripts\python.exe -m pytest tests/test_biz_api.py -q` | **26 passed** |
+| `cd backend ; .\.venv\Scripts\python.exe -m pytest` | **215 passed, 3 skipped** |
+| `.\.venv\Scripts\python.exe -m pytest qa` | **235 passed, 2 skipped**（无回归） |
+
+### 12.3 NOT VERIFIED（如实标注，不计通过）
+
+- **真实 Shopee Open Platform / 数据 API / 限流 QPS / 错误码明细**：Mock 客户端执行，**NOT VERIFIED**。
+- **真实 MySQL8 / Redis / Celery / Python 3.12**：本机无 Docker、仅 Python 3.13.16 -> **NOT VERIFIED**。
+- **未脱敏订单 PII 与访问审计**：BIZ 只读 API 一律默认脱敏、不写读审计；受控明文需走 P2.6-003 审批流（本批不接入）。

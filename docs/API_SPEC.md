@@ -57,7 +57,7 @@
 
 ## 5. 接口清单（与代码一致）
 
-> 实际路由核对结果（`app.routes`）：共 18 条（含 `/`、`/health*`）。完整清单见 §10 附录。
+> 实际路由核对结果（`app.routes`）：完整清单见 §10 附录（本批 P2.6-BIZ 新增 7 条只读业务路由）。
 
 ### 5.1 元信息 / 健康
 | 方法 | 路径 | 认证 | 说明 |
@@ -128,6 +128,27 @@
 - **无明文**：PII 明文仅经一次性受控下载可见；日志/审计 detail/结果摘要/错误信息均不含明文。`confirm_token`/`download_token` 仅存 hash（SHA-256）。
 - 角色：operator/viewer 发起/审批/确认/下载均 **403**（可读状态，脱敏）。
 
+## 5.7 商品/订单/库存只读业务 API（P2.6-BIZ）
+
+> 复用既有 Shopee Adapter（`ShopeeShopAdapter`）+ `CapabilityRegistry` + `CredentialProvider` + `TenantContext`；
+> 分层：`Router → Schema 校验 → CatalogQueryService → Store/Org 权限校验 → Adapter`。**全部 GET 只读**，无写端点（Phase 3 未进入）。
+> 多租户：`store` 必须属当前 org（跨租户 **403**、不存在 **404**）；平台调用绑定该店 `shop_id`，商品/订单/SKU ID 无法跨店。
+> 能力门控：`granted_app_permissions`（店铺授权快照，来源 `PlatformCredential.scopes`，缺失回退 env `SHOPEE_GRANTED_APP_PERMISSIONS`，默认空=fail-closed）→ `CapabilityRegistry` → `granted_capabilities`；未授权/未验证/禁用 **403 `capability_not_supported`**。
+> PII：订单收件人默认脱敏；本 API 不提供未脱敏明文参数。**真实 Shopee = NOT VERIFIED（Mock）**。
+
+| 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/stores/{store_id}/products` | 是（任意） | 商品列表。Query：`offset`(≥0)、`page_size`(1..100)、`item_status`(逗号分隔,默认 NORMAL)、`item_id`(精确)、`keyword`(名称或 ID，当前页内)。响应 `{items,page:{more,next_offset,total_count,mock}}` |
+| GET | `/api/v1/stores/{store_id}/products/{product_id}` | 是 | 商品详情；不存在 404 |
+| GET | `/api/v1/stores/{store_id}/orders` | 是 | 订单列表。Query：`time_range_field`(create_time/update_time)、`time_from`/`time_to`(Unix 秒，**≤15 天**，超限 **422**)、`page_size`(1..100)、`cursor`、`order_status`；未传时间默认最近 15 天 |
+| GET | `/api/v1/stores/{store_id}/orders/{order_id}` | 是 | 订单详情（买家 PII **默认脱敏**）；不存在 404 |
+| GET | `/api/v1/stores/{store_id}/inventory` | 是 | 库存列表（派生分页：商品分页 → 批量查库存）。Query：`offset`、`page_size`(1..100)、`item_status` |
+| GET | `/api/v1/stores/{store_id}/inventory/sku/{sku}` | 是 | 按 SKU 查库存；未命中 404 |
+| GET | `/api/v1/stores/{store_id}/inventory/{item_id}` | 是 | 库存详情；可选 `model_id` |
+
+- **错误映射**：越权/跨租户 403 `forbidden`；店铺不存在/资源不存在 404 `not_found`；店铺未授权 409 `store_not_authorized`；凭证缺失/失效 401 `credential_unavailable`；能力不满足 403 `capability_not_supported`；参数/时间窗非法 422 `validation_error`；上游限流 429 `rate_limited`；上游超时/抖动 503 `upstream_unavailable`。
+- **只读保证**：业务路由仅 GET；POST/PUT/DELETE/PATCH → 405。
+
 ## 6. 店铺授权状态机
 
 ```
@@ -190,10 +211,18 @@ AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
 | POST | `/api/v1/pii/deletion-requests` | create_deletion_request |
 | GET | `/api/v1/pii/deletion-requests/{dsr_id}` | get_deletion_request |
 | POST | `/api/v1/pii/deletion-requests/{dsr_id}/confirm` | confirm_deletion_request |
+| GET | `/api/v1/stores/{store_id}/products` | list_products |
+| GET | `/api/v1/stores/{store_id}/products/{product_id}` | get_product |
+| GET | `/api/v1/stores/{store_id}/orders` | list_orders |
+| GET | `/api/v1/stores/{store_id}/orders/{order_id}` | get_order |
+| GET | `/api/v1/stores/{store_id}/inventory` | list_inventory |
+| GET | `/api/v1/stores/{store_id}/inventory/sku/{sku}` | get_inventory_by_sku |
+| GET | `/api/v1/stores/{store_id}/inventory/{item_id}` | get_inventory_item |
 
 > 自动核对：`python scripts/ci/check_api_spec.py`（校验上述路径/方法存在于 `app.routes` 且本文含对应路径）。
 
 ## 11. 未实现 / NOT VERIFIED
+- **商品/订单/库存只读业务 API（P2.6-BIZ）**：**已实现**（见 §5.7；`backend/tests/test_biz_api.py` 26 项）；真实 Shopee / 真实 MySQL8/Redis 运行 **NOT VERIFIED**（无 Docker/无凭证）。
 - **PII 导出/删除受控 API（SEC-P2）**：**已实现**（P2.6-003，见 §5.6；单测覆盖）；真实 MySQL8/Redis 运行 **NOT VERIFIED**。
 - **标准分页（limit/offset）**：约定存在，stores/approvals 列表尚未接入。
 - **真实 Shopee OAuth / 数据 API / Token 刷新**：Mock，**NOT VERIFIED**（无凭证/Sandbox）。
