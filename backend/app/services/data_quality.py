@@ -88,17 +88,17 @@ def reconciliation_from_result(result, local_total: int = 0) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 数据质量规则
 # ---------------------------------------------------------------------------
-def _count_duplicates(session: Session, model, keys) -> int:
-    """统计按 ``keys`` 分组 count>1 的组数（唯一键重复的组数，应为 0）。"""
+def _count_duplicates(session: Session, model, keys, *, organization_id: int, store_id: int | None = None) -> int:
+    """统计**当前租户（可选店铺）内**按 ``keys`` 分组 count>1 的组数（应为 0）。
+
+    Reviewer L-A：必须按 organization_id（及可选 store_id）过滤，避免跨租户聚合计数与自身误报。
+    """
     group_cols = [getattr(model, k) for k in keys]
-    stmt = (
-        select(func.count()).select_from(
-            select(*group_cols)
-            .group_by(*group_cols)
-            .having(func.count() > 1)
-            .subquery()
-        )
-    )
+    inner = select(*group_cols).where(model.organization_id == int(organization_id))
+    if store_id is not None:
+        inner = inner.where(model.store_id == int(store_id))
+    sub = inner.group_by(*group_cols).having(func.count() > 1).subquery()
+    stmt = select(func.count()).select_from(sub)
     return int(session.execute(stmt).scalar() or 0)
 
 
@@ -119,7 +119,10 @@ def evaluate_data_quality(
         checks.append({"rule": rule, "status": status, "count": int(count), "detail": detail})
 
     # 1) 唯一键重复（DB 唯一约束兜底；此处体检数据面）
-    dup_product = _count_duplicates(session, CatalogProduct, ("organization_id", "store_id", "external_item_id"))
+    dup_product = _count_duplicates(
+        session, CatalogProduct, ("organization_id", "store_id", "external_item_id"),
+        organization_id=org, store_id=store_id,
+    )
     _add("product_unique_key", dup_product,
          status="passed" if dup_product == 0 else "failed",
          detail=f"商品 (org,store,external_item_id) 重复组数={dup_product}")
