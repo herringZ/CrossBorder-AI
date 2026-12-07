@@ -35,6 +35,7 @@ from app.models.catalog import (
 )
 from app.models.enums import SyncResource
 from app.models.store import Store
+from app.services.order_status import normalize_order_status
 from app.services.shopee_biz_access import StoreAccessContext
 
 # --- 契约 / 防护常量（不写死到配置模块，避免跨模块耦合）---
@@ -47,6 +48,9 @@ DEFAULT_TIMEOUT_SECONDS = 540            # wall-clock 上限（< celery 硬超�
 ORDER_MAX_WINDOW_SECONDS = 15 * 24 * 3600  # 契约 §2.4：订单时间窗 ≤15 天
 DEFAULT_ORDER_TIME_RANGE_DAYS = 15
 MAX_RETRIES = 2                          # 引擎层额外重试次数（Adapter 已自带 3 次退避）
+# 全量同步「连续缺失」多少次才软删除下架/删除商品（默认 3 次；绝不因单次缺失批量删）。
+DEFAULT_MISSING_DELETE_THRESHOLD = 3
+MIN_MISSING_DELETE_THRESHOLD = 1
 
 
 class CatalogSyncError(Exception):
@@ -133,20 +137,23 @@ class CatalogSyncEngine:
         *,
         scope: dict | None = None,
         since: int | None = None,
+        full: bool | None = None,
         progress_cb: Callable[[dict], None] | None = None,
     ) -> ResourceSyncResult:
         scope = dict(scope or {})
+        # 全量 vs 增量：显式 full 优先；否则「无增量游标 since」视为全量（首次/基线拉取）。
+        is_full = bool(full) if full is not None else (since is None)
         timeout = self._resolve_timeout(scope)
         deadline = self._clock() + max(timeout, 0.0)
         result = ResourceSyncResult(resource=resource)
         if timeout <= 0:
             raise CatalogSyncTimeout("同步超时（timeout_seconds<=0）")
         if resource == SyncResource.PRODUCTS:
-            self._sync_products(access, store, scope, since, deadline, result, progress_cb)
+            self._sync_products(access, store, scope, since, deadline, result, progress_cb, is_full)
         elif resource == SyncResource.ORDERS:
-            self._sync_orders(access, store, scope, since, deadline, result, progress_cb)
+            self._sync_orders(access, store, scope, since, deadline, result, progress_cb, is_full)
         elif resource == SyncResource.INVENTORY:
-            self._sync_inventory(access, store, scope, deadline, result, progress_cb)
+            self._sync_inventory(access, store, scope, deadline, result, progress_cb, is_full)
         else:  # pragma: no cover - 由上层校验，防御式
             raise CatalogSyncScopeError(f"不支持的同步资源: {resource}")
         return result
@@ -210,6 +217,7 @@ class CatalogSyncEngine:
         deadline: float,
         result: ResourceSyncResult,
         progress_cb: Callable[[dict], None] | None,
+        is_full: bool,
     ) -> None:
         page_size = self._page_size(scope)
         max_pages = self._max_pages(scope)
@@ -219,6 +227,7 @@ class CatalogSyncEngine:
         offset = 0
         max_update = since
         pages = 0
+        seen_ids: set[int] = set()
         while True:
             self._check_deadline(deadline)
             query = ProductListQuery(
@@ -236,6 +245,7 @@ class CatalogSyncEngine:
             details_by_id: dict[int, ProductDetail] = {}
             if item_ids:
                 try:
+                    # 分批内存控制：详情批量拉取严格 ≤ page_size（不一次性堆积全量）。
                     details = self._retry(
                         lambda ids=item_ids: access.adapter.get_product(access.auth, ids)
                     )
@@ -251,6 +261,8 @@ class CatalogSyncEngine:
                 if detail is not None and detail.has_model:
                     self._sync_variations(access, store, product, detail.item_id, result)
                 result.fetched += 1
+                if summary.item_id is not None:
+                    seen_ids.add(summary.item_id)
                 updated_ts = summary.update_time
                 if updated_ts is not None and (max_update is None or updated_ts > max_update):
                     max_update = updated_ts
@@ -266,8 +278,38 @@ class CatalogSyncEngine:
                 result.truncated = True
                 break
             offset += page_size
-        if max_update is not None:
+        # 安全对账（仅「全量 + 未截断」即完整枚举时才做；缺失只累加计数，达到阈值才软删除）。
+        if is_full and not result.truncated:
+            self._reconcile_products_missing(store, seen_ids, scope)
+        # 增量游标：仅在「完整且无错误」时推进，绝不提前推进（否则会漏数据）。
+        if max_update is not None and not result.truncated and not result.errors:
             result.next_cursor = str(max_update)
+
+    def _reconcile_products_missing(
+        self, store: Store, seen_ids: set[int], scope: dict
+    ) -> None:
+        """下架/删除安全对账：全量枚举后，未出现的商品**逐次累加缺失计数**。
+
+        安全约束（不因单次缺失批量删）：
+        - 绝不物理删除；仅在 ``missing_count`` 达到阈值时置软删除 ``is_deleted=True``；
+        - 再次被看到时归零并复活（``is_deleted=False``）。
+        """
+        raw = scope.get("missing_delete_threshold", DEFAULT_MISSING_DELETE_THRESHOLD)
+        try:
+            threshold = max(MIN_MISSING_DELETE_THRESHOLD, int(raw))
+        except (TypeError, ValueError):
+            threshold = DEFAULT_MISSING_DELETE_THRESHOLD
+        stmt = select(CatalogProduct).where(
+            CatalogProduct.organization_id == store.organization_id,
+            CatalogProduct.store_id == store.id,
+        )
+        for product in self.session.execute(stmt).scalars().all():
+            if product.external_item_id in seen_ids:
+                continue  # 已在上方 upsert 中归零/刷新 last_seen
+            product.missing_count = int(product.missing_count or 0) + 1
+            if product.missing_count >= threshold:
+                product.is_deleted = True
+        self.session.flush()
 
     def _sync_variations(
         self,
@@ -301,10 +343,15 @@ class CatalogSyncEngine:
                 CatalogProduct.external_item_id == summary.item_id,
             )
         ).scalars().first()
+        now = _now()
         fields = {
             "item_status": (detail.item_status if detail and detail.item_status else summary.item_status),
             "source_updated_at": summary.update_time,
-            "synced_at": _now(),
+            "synced_at": now,
+            # 被看到即刷新 last_seen / 归零缺失 / 复活（安全对账的另一半）。
+            "last_seen_at": now,
+            "missing_count": 0,
+            "is_deleted": False,
         }
         if detail is not None:
             fields.update(
@@ -397,7 +444,11 @@ class CatalogSyncEngine:
         deadline: float,
         result: ResourceSyncResult,
         progress_cb: Callable[[dict], None] | None,
+        is_full: bool,
     ) -> None:
+        # 订单无「删除」概念，不做缺失对账；is_full 仅与商品/库存保持对称签名（并为未来
+        # 「回看窗口基线」扩展预留）。
+        _ = is_full
         page_size = self._page_size(scope)
         max_pages = self._max_pages(scope)
         max_items = self._max_items(scope)
@@ -454,7 +505,9 @@ class CatalogSyncEngine:
                     result.truncated = True
                     return
                 cursor = page.next_cursor
-        result.next_cursor = str(end)
+        # 增量游标：仅在「完整且无错误」时推进到时间窗终点，绝不提前推进（漏数据）。
+        if not result.truncated and not result.errors:
+            result.next_cursor = str(end)
 
     def _split_windows(self, start: int, end: int) -> list[tuple[int, int]]:
         """把 [start, end] 切成 ≤15 天的窗口（契约 §2.4 硬限制）。"""
@@ -486,8 +539,11 @@ class CatalogSyncEngine:
             addr_mask = addr.full_address or PII_MASK
         else:  # pragma: no cover - 正常情况下不会发生（同步从不要明文 PII）
             name_mask = phone_mask = addr_mask = PII_MASK
+        # 状态映射：未知 -> "UNKNOWN"，同时保留平台原始值（order_status_raw）。
+        order_status, order_status_raw = normalize_order_status(detail.order_status)
         fields = {
-            "order_status": detail.order_status,
+            "order_status": order_status,
+            "order_status_raw": order_status_raw,
             "currency": detail.currency,
             "total_amount": detail.total_amount,
             "create_time": _to_int(detail.create_time),
@@ -514,15 +570,45 @@ class CatalogSyncEngine:
             self.session.flush()
             order = existing
             result.updated += 1
-        # 明细幂等 upsert
-        for item in detail.item_list:
-            self._upsert_order_item(store, order, item, result)
+        # 明细一致：以本次订单详情为权威，先 upsert 现存明细，再删除「已不存在」的旧行
+        # （只针对该订单，非跨订单批量删；空明细来自异常响应时不做删除，避免误删）。
+        self._sync_order_items(store, order, detail.item_list, result)
         return order
 
-    def _upsert_order_item(self, store: Store, order: CatalogOrder, item, result: ResourceSyncResult) -> None:
+    def _sync_order_items(
+        self, store: Store, order: CatalogOrder, items, result: ResourceSyncResult
+    ) -> None:
+        seen_keys: set[str] = set()
+        # 同一 (item_id, model_id) 出现多次时用序号后缀去重，保证 line_key 非空且稳定。
+        dup_counter: dict[str, int] = {}
+        for item in items:
+            item_id = _to_int(getattr(item, "item_id", None))
+            model_id = _to_int(getattr(item, "model_id", None))
+            base = f"{item_id}:{model_id}"
+            occurrence = dup_counter.get(base, 0)
+            dup_counter[base] = occurrence + 1
+            line_key = base if occurrence == 0 else f"{base}#{occurrence + 1}"
+            seen_keys.add(line_key)
+            self._upsert_order_item(store, order, item, line_key, result)
+        # 明细一致性对账：仅当本次确有明细时才删除陈旧行（防止异常空响应误删）。
+        if seen_keys:
+            existing_rows = self.session.execute(
+                select(CatalogOrderItem).where(
+                    CatalogOrderItem.organization_id == store.organization_id,
+                    CatalogOrderItem.store_id == store.id,
+                    CatalogOrderItem.order_id == order.id,
+                )
+            ).scalars().all()
+            for row in existing_rows:
+                if row.line_key not in seen_keys:
+                    self.session.delete(row)
+        self.session.flush()
+
+    def _upsert_order_item(
+        self, store: Store, order: CatalogOrder, item, line_key: str, result: ResourceSyncResult
+    ) -> None:
         item_id = _to_int(getattr(item, "item_id", None))
         model_id = _to_int(getattr(item, "model_id", None))
-        line_key = f"{item_id}:{model_id}"
         existing = self.session.execute(
             select(CatalogOrderItem).where(
                 CatalogOrderItem.organization_id == store.organization_id,
@@ -568,7 +654,10 @@ class CatalogSyncEngine:
         deadline: float,
         result: ResourceSyncResult,
         progress_cb: Callable[[dict], None] | None,
+        is_full: bool,
     ) -> None:
+        # 库存按「整店快照」处理，删除对账依据是否完整枚举而非 job_type；is_full 仅对称签名保留。
+        _ = is_full
         page_size = self._page_size(scope)
         max_pages = self._max_pages(scope)
         max_items = self._max_items(scope)
@@ -581,7 +670,8 @@ class CatalogSyncEngine:
             item_ids = self._collect_item_ids(access, scope, page_size, max_pages, max_items, deadline)
         if not item_ids:
             return
-        # 分批 list_inventory（每批 ≤ page_size）
+        seen_stock_keys: set[str] = set()
+        # 分批 list_inventory（每批 ≤ page_size，内存受控，不一次性全量堆积）。
         for i in range(0, len(item_ids), page_size):
             self._check_deadline(deadline)
             batch = item_ids[i : i + page_size]
@@ -590,13 +680,41 @@ class CatalogSyncEngine:
                 if result.fetched >= max_items:
                     result.truncated = True
                     break
-                self._upsert_inventory(store, inv, result)
+                row = self._upsert_inventory(store, inv, result)
+                if row is not None and row.stock_key is not None:
+                    seen_stock_keys.add(row.stock_key)
                 result.fetched += 1
             result.pages += 1
             if progress_cb is not None:
                 progress_cb({"resource": SyncResource.INVENTORY.value, "pages": result.pages, "fetched": result.fetched})
             if result.truncated:
                 break
+        # SKU 删除安全对账：库存是「整店快照」——只要本次为完整枚举（未走 scope.item_ids
+        # 定向子集、且未截断）即对未见 SKU 累加缺失（达阈值才软删除）。**不依赖 job_type**：
+        # 库存无 update_time 增量过滤，每次同步都是全量快照。
+        enumerated_all = not explicit_ids
+        if enumerated_all and not result.truncated:
+            self._reconcile_inventory_missing(store, seen_stock_keys, scope)
+
+    def _reconcile_inventory_missing(
+        self, store: Store, seen_stock_keys: set[str], scope: dict
+    ) -> None:
+        raw = scope.get("missing_delete_threshold", DEFAULT_MISSING_DELETE_THRESHOLD)
+        try:
+            threshold = max(MIN_MISSING_DELETE_THRESHOLD, int(raw))
+        except (TypeError, ValueError):
+            threshold = DEFAULT_MISSING_DELETE_THRESHOLD
+        stmt = select(CatalogInventory).where(
+            CatalogInventory.organization_id == store.organization_id,
+            CatalogInventory.store_id == store.id,
+        )
+        for row in self.session.execute(stmt).scalars().all():
+            if row.stock_key in seen_stock_keys:
+                continue
+            row.missing_count = int(row.missing_count or 0) + 1
+            if row.missing_count >= threshold:
+                row.is_deleted = True
+        self.session.flush()
 
     def _collect_item_ids(
         self,
@@ -637,33 +755,47 @@ class CatalogSyncEngine:
                 CatalogInventory.stock_key == stock_key,
             )
         ).scalars().first()
-        fields = {
+        now = _now()
+        new_available = _to_int(getattr(inv, "available", None))
+        new_reserved = _to_int(getattr(inv, "reserved", None))
+        # 共享字段：标记已看到（last_seen 刷新、缺失归零、复活）。
+        base_fields = {
             "external_model_id": model_id,
             "item_status": getattr(inv, "item_status", None),
             "model_status": getattr(inv, "model_status", None),
-            "available": _to_int(getattr(inv, "available", None)),
-            "reserved": _to_int(getattr(inv, "reserved", None)),
             "stock_info_v2": getattr(inv, "stock_info_v2", None),
-            "synced_at": _now(),
+            "synced_at": now,
+            "last_seen_at": now,
+            "missing_count": 0,
+            "is_deleted": False,
         }
         if existing is None:
-            self.session.add(
-                CatalogInventory(
-                    organization_id=store.organization_id,
-                    store_id=store.id,
-                    platform=store.platform,
-                    stock_key=stock_key,
-                    external_item_id=item_id,
-                    **fields,
-                )
+            # 新建即快照：缺失（None）就存 None，绝不伪装成 0。
+            row = CatalogInventory(
+                organization_id=store.organization_id,
+                store_id=store.id,
+                platform=store.platform,
+                stock_key=stock_key,
+                external_item_id=item_id,
+                available=new_available,
+                reserved=new_reserved,
+                **base_fields,
             )
+            self.session.add(row)
             result.created += 1
-        else:
-            for k, v in fields.items():
-                setattr(existing, k, v)
-            result.updated += 1
+            self.session.flush()
+            return row
+        # 更新：唯一快照整体替换（非累加）；但上游「缺失(None)」时不覆盖已有已知值（避免数据丢失，
+        # 亦绝不写成 0）；真实为 0 时（new_available==0）会如实写 0。
+        for k, v in base_fields.items():
+            setattr(existing, k, v)
+        if new_available is not None:
+            existing.available = new_available
+        if new_reserved is not None:
+            existing.reserved = new_reserved
+        result.updated += 1
         self.session.flush()
-        return existing  # type: ignore[return-value]
+        return existing
 
 
 # ---------------------------------------------------------------------------
@@ -681,6 +813,10 @@ def serialize_product(product: CatalogProduct, *, include_skus: bool = True) -> 
         "item_status": product.item_status,
         "has_model": product.has_model,
         "synced_at": product.synced_at.isoformat() if product.synced_at else None,
+        # 安全对账观测字段（软删除，不物理删）
+        "is_deleted": bool(product.is_deleted),
+        "missing_count": int(product.missing_count or 0),
+        "last_seen_at": product.last_seen_at.isoformat() if product.last_seen_at else None,
     }
     if include_skus:
         data["skus"] = [
@@ -700,6 +836,7 @@ def serialize_order(order: CatalogOrder, *, include_items: bool = True) -> dict[
         "store_id": order.store_id,
         "order_sn": order.external_order_sn,
         "order_status": order.order_status,
+        "order_status_raw": order.order_status_raw,
         "currency": order.currency,
         "total_amount": float(order.total_amount) if order.total_amount is not None else None,
         "create_time": order.create_time,
@@ -738,6 +875,9 @@ def serialize_inventory(inv: CatalogInventory) -> dict[str, Any]:
         "available": inv.available,
         "reserved": inv.reserved,
         "synced_at": inv.synced_at.isoformat() if inv.synced_at else None,
+        "is_deleted": bool(inv.is_deleted),
+        "missing_count": int(inv.missing_count or 0),
+        "last_seen_at": inv.last_seen_at.isoformat() if inv.last_seen_at else None,
     }
 
 
@@ -753,4 +893,5 @@ __all__ = [
     "DEFAULT_MAX_ITEMS",
     "DEFAULT_MAX_PAGES",
     "MAX_PAGE_SIZE",
+    "DEFAULT_MISSING_DELETE_THRESHOLD",
 ]

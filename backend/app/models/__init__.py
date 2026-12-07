@@ -20,6 +20,7 @@ from app.models.catalog import (
     CatalogProductSku,
 )
 from app.models.device import Device, DevicePairingCode
+from app.models.inventory_threshold import InventoryThreshold
 from app.models.enums import (
     AccountStatus,
     AccountType,
@@ -76,6 +77,7 @@ __all__ = [
     "CatalogOrder",
     "CatalogOrderItem",
     "CatalogInventory",
+    "InventoryThreshold",
     "AgentTask",
     "AuditLog",
     "ApprovalRequest",

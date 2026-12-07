@@ -74,6 +74,17 @@ class CatalogProduct(TenantMixin, AuditMixin, Base):
     logistic_info: Mapped[list | None] = mapped_column(JSON, nullable=True)
     source_updated_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # --- P2.9-02 安全对账（下架/删除不因单次缺失批量删）---
+    # 最近一次在平台列表中「看到」该商品的时间（每次被拉取到即刷新）。
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 连续全量同步「缺失」次数（被看到即归零）；达到阈值才软删除，绝不物理删除。
+    missing_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # 软删除标记（True=平台已删除/长期缺失；行数据仍保留，可被重新看到时复活）。
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
 
     skus: Mapped[list["CatalogProductSku"]] = relationship(
         back_populates="product",
@@ -141,7 +152,10 @@ class CatalogOrder(TenantMixin, AuditMixin, Base):
         server_default=Platform.SHOPEE.value,
     )
     external_order_sn: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # 归一化状态（已知值原样；未知值 -> "UNKNOWN"，绝不以 NULL/猜测掩盖）。
     order_status: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    # 平台原始状态字符串（「保留原值」，便于排查/对齐官方新增状态）。
+    order_status_raw: Mapped[str | None] = mapped_column(String(64), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(16), nullable=True)
     total_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     create_time: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -227,6 +241,14 @@ class CatalogInventory(TenantMixin, AuditMixin, Base):
     reserved: Mapped[int | None] = mapped_column(Integer, nullable=True)
     stock_info_v2: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # --- P2.9-04 库存唯一快照的安全对账（SKU 删除不因单次缺失误删）---
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    missing_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
 
 
 __all__ = [

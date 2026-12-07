@@ -399,6 +399,7 @@ class SyncService:
             result = self.engine.sync(
                 job.resource, access, store,
                 scope=job.scope or {}, since=since,
+                full=(job.job_type == SyncJobType.FULL),
             )
         except CatalogSyncTimeout as exc:
             self.session.rollback()
