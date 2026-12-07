@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.authz import router as authz_router
+from app.api.credentials import router as credentials_router
 from app.api.exception_handlers import register_exception_handlers
 from app.api.health import router as health_router
 from app.api.identity import router as identity_router
@@ -60,6 +61,7 @@ app.include_router(organizations_router)
 app.include_router(identity_router)
 app.include_router(stores_router)
 app.include_router(store_lifecycle_router)
+app.include_router(credentials_router)
 app.include_router(products_router)
 app.include_router(orders_router)
 app.include_router(inventory_router)

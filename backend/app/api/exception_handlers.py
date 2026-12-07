@@ -68,9 +68,16 @@ def _adapter_error_response(exc: ShopeeAdapterError) -> JSONResponse:
         status, code = 503, "upstream_unavailable"
     else:
         status, code = 502, "upstream_error"
+    # P2.8-02：保留非敏感诊断 —— request_id（报障用）与 Retry-After（限流退避）。
+    headers: dict[str, str] = {}
+    if getattr(exc, "request_id", None):
+        headers["X-Request-Id"] = str(exc.request_id)
+    if isinstance(exc, AdapterRateLimitError) and exc.retry_after is not None:
+        headers["Retry-After"] = str(exc.retry_after)
     return JSONResponse(
         status_code=status,
         content={"detail": exc.message or code, "code": code},
+        headers=headers or None,
     )
 
 

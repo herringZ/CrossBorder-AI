@@ -1,16 +1,19 @@
-"""P2.6-BIZ：只读业务 API 共享依赖。
+"""P2.6-BIZ / P2.8-02：只读业务 API 共享依赖。
 
 - 认证/多租户：复用 ``get_tenant_context``（org 仅服务端解析，SEC-1 实时校验）。
 - 低层客户端 / 能力矩阵以依赖注入提供，便于测试覆盖（Mock 客户端 / 定制 Registry）。
-  **默认客户端为 MockShopeeClient**：真实 Shopee HTTP 客户端本批未实现 -> NOT VERIFIED；
-  所有默认响应带 mock 标记，不代表真实联调通过。
+- **P2.8-02 正式接线**：默认客户端由 ``ShopeeClientFactory`` 按 ``SHOPEE_CLIENT_MODE``
+  决定 Mock / Live。**生产禁静默回退 Mock**：``APP_ENV=production`` 且模式为 mock（或
+  Live 配置不完整）时构造直接报错，绝不静默降级；请求失败也**不回退** Mock。
+  - 默认（非生产、未显式配置）为 ``MockShopeeClient``（真实联调 = NOT VERIFIED）。
+  - 测试可 ``dependency_overrides[get_shopee_client]`` 注入 Mock/定制客户端。
 """
 from __future__ import annotations
 
 from fastapi import Depends
 
 from app.adapters.platforms.shopee.client import ShopeeClient
-from app.adapters.platforms.shopee.mock import MockShopeeClient
+from app.adapters.platforms.shopee.factory import build_shopee_client
 from app.adapters.platforms.shopee.registry import CapabilityRegistry
 from app.db.session import get_db
 from app.security.deps import get_tenant_context
@@ -19,8 +22,11 @@ from app.services.catalog_query_service import CatalogQueryService
 
 
 def get_shopee_client() -> ShopeeClient:
-    """默认低层客户端（Mock；真实 HTTP = NOT VERIFIED）。测试可 override。"""
-    return MockShopeeClient()
+    """默认低层客户端：由 ``ShopeeClientFactory`` 按环境/配置构造 Mock 或 Live。
+
+    fail-closed：生产环境 Mock 模式或 Live 配置不完整会抛错（不静默回退）。测试可 override。
+    """
+    return build_shopee_client()
 
 
 def get_capability_registry() -> CapabilityRegistry:
