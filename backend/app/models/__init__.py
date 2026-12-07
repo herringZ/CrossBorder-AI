@@ -12,6 +12,13 @@ from app.models.auth_credentials import (
     MembershipInvite,
     PasswordResetToken,
 )
+from app.models.catalog import (
+    CatalogInventory,
+    CatalogOrder,
+    CatalogOrderItem,
+    CatalogProduct,
+    CatalogProductSku,
+)
 from app.models.device import Device, DevicePairingCode
 from app.models.enums import (
     AccountStatus,
@@ -64,6 +71,11 @@ __all__ = [
     "SyncJob",
     "SyncCursor",
     "SyncConfig",
+    "CatalogProduct",
+    "CatalogProductSku",
+    "CatalogOrder",
+    "CatalogOrderItem",
+    "CatalogInventory",
     "AgentTask",
     "AuditLog",
     "ApprovalRequest",

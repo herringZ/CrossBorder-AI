@@ -102,9 +102,20 @@ class SyncJobType(str, enum.Enum):
 
 
 class SyncJobStatus(str, enum.Enum):
+    """同步任务状态（P2.8-03）。
+
+    - PENDING：已创建、等待执行（服务端创建，租户绑定 org/store/platform/sync_type）。
+    - RUNNING：执行中。
+    - SUCCESS：全部资源同步成功。
+    - PARTIAL_SUCCESS：部分成功（如某一资源失败、或触达范围/分页上限被截断）。
+    - FAILED：失败（凭证/店铺归属校验失败、上游不可用、超时等）。
+    - CANCELLED：被用户取消（终态）。
+    """
+
     PENDING = "pending"
     RUNNING = "running"
-    SUCCEEDED = "succeeded"
+    SUCCESS = "success"
+    PARTIAL_SUCCESS = "partial_success"
     FAILED = "failed"
     CANCELLED = "cancelled"
 

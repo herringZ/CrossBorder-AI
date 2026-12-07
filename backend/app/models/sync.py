@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.enums import (
+    Platform,
     SyncJobStatus,
     SyncJobType,
     SyncResource,
@@ -41,6 +42,13 @@ class SyncJob(TenantMixin, AuditMixin, Base):
     store_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # 租户绑定：platform 由服务端从 store 派生（不信任消息/客户端），与 org/store/sync_type 一起构成任务归属。
+    platform: Mapped[Platform] = mapped_column(
+        sa_enum(Platform),
+        nullable=False,
+        default=Platform.SHOPEE,
+        server_default=Platform.SHOPEE.value,
+    )
     resource: Mapped[SyncResource] = mapped_column(sa_enum(SyncResource), nullable=False)
     job_type: Mapped[SyncJobType] = mapped_column(
         sa_enum(SyncJobType),
@@ -55,6 +63,8 @@ class SyncJob(TenantMixin, AuditMixin, Base):
         server_default=SyncJobStatus.PENDING.value,
     )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    # 抓取范围快照（page_size / max_pages / max_items / time_range_days 等），供重试/复现。
+    scope: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     requested_by_user_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

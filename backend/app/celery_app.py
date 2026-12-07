@@ -65,7 +65,8 @@ def ping_task(self) -> dict:  # noqa: ANN001
     }
 
 
-# 注册 PII 清理 / Token 刷新任务与 beat（导入即注册到 celery_app）
+# 注册 PII 清理 / Token 刷新 / 商品订单库存同步任务与 beat（导入即注册到 celery_app）
 from app.tasks import pii_cleanup  # noqa: E402,F401
 from app.tasks import token_refresh  # noqa: E402,F401
+from app.tasks import catalog_sync  # noqa: E402,F401
 from app.tasks import sync_scheduler  # noqa: E402,F401

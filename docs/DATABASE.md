@@ -44,6 +44,14 @@ erDiagram
     Organization ||--o{ PiiDsrRequest : "pii dsr"
     Store ||--o{ PiiDsrRequest : "targets"
     ApprovalRequest ||--o{ PiiDsrRequest : "maker-checker"
+    Organization ||--o{ CatalogProduct : "owns (P2.8-03)"
+    Store ||--o{ CatalogProduct : "product mirror"
+    CatalogProduct ||--o{ CatalogProductSku : "has sku"
+    Organization ||--o{ CatalogOrder : "owns (P2.8-03)"
+    Store ||--o{ CatalogOrder : "order mirror"
+    CatalogOrder ||--o{ CatalogOrderItem : "has item"
+    Organization ||--o{ CatalogInventory : "owns (P2.8-03)"
+    Store ||--o{ CatalogInventory : "inventory mirror"
 
     User {
         bigint id PK
@@ -200,7 +208,7 @@ erDiagram
     }
 ```
 
-## 4. 表字典（16 张）
+## 4. 表字典（21 张）
 
 > 全部 `id BIGINT AUTO_INCREMENT PK`；所有时间列为 `DATETIME`（`created_at/updated_at` 由 DB `CURRENT_TIMESTAMP` 填充）。
 
@@ -222,6 +230,11 @@ erDiagram
 | 14 | `approval_requests` | 是 | 敏感操作审批：`action`、`object_type/object_id`、`status`(pending/approved/rejected/cancelled)、`requested_by_user_id`、`decided_by_user_id`、`requested_at/decided_at/expires_at`、`reason`、`payload` JSON（**脱敏**）；索引 (organization_id,status) |
 | 15 | `order_buyer_pii` | 是 | 台湾站买家 PII（独立表）：`store_id`、`external_order_id`、`region`、`buyer_name/buyer_phone/buyer_address`（**加密**）、`status`(active/deidentified/purged)、`collected_at`、`retention_expire_at`、`deidentified_at`、`encryption_key_version`；唯一 (organization_id,store_id,external_order_id)；索引 (status,retention_expire_at) |
 | 16 | `pii_dsr_requests` | 是 | PII 数据主体请求（导出/删除，P2.6-003）：`store_id`、`external_order_id`、`action`(export/delete)、`status`(pending/approved/executing/completed/failed/expired/cancelled)、`approval_id`→approval_requests、`requested_by_user_id`(NOT NULL)、`reason`(**NOT NULL**)、`scope` JSON、`idempotency_key`、`confirm_token_hash`/`download_token_hash`（**仅 Hash**）、`download_expires_at`、`result` JSON（无明文）、`requested_at/decided_at/completed_at/expires_at`；**唯一 (organization_id,idempotency_key)**；索引 (organization_id,status)、(organization_id,action) |
+| 17 | `shopee_products` | 是 | **P2.8-03** 商品镜像：`store_id`、`platform`、`external_item_id`（平台 item_id）、`item_name`、`item_sku`、`category_id`、`item_status`、`has_model`、`price_info/image/dimension/logistic_info` JSON、`source_updated_at`、`synced_at`；**唯一 (organization_id,store_id,external_item_id)** |
+| 18 | `shopee_product_skus` | 是 | **P2.8-03** SKU/型号（商品-SKU）：`product_id`→shopee_products(CASCADE)、`sku_key`(`{item_id}:{model_id\|sku}`)、`external_model_id`、`model_sku`、`model_status`、`price_info/stock_info_v2` JSON；**唯一 (organization_id,store_id,sku_key)** |
+| 19 | `shopee_orders` | 是 | **P2.8-03** 订单镜像：`external_order_sn`、`order_status`、`currency`、`total_amount`(NUMERIC(18,4))、`create_time/update_time`、`buyer_name_masked/buyer_phone_masked/buyer_address_masked`（**仅脱敏占位**）、`synced_at`；**唯一 (organization_id,store_id,external_order_sn)** |
+| 20 | `shopee_order_items` | 是 | **P2.8-03** 订单明细（订单-明细）：`order_id`→shopee_orders(CASCADE)、`line_key`(`{item_id}:{model_id}`)、`external_item_id`、`external_model_id`、`model_sku`、`item_name`、`quantity_purchased`、`synced_at`；**唯一 (organization_id,store_id,order_id,line_key)** |
+| 21 | `shopee_inventory` | 是 | **P2.8-03** 库存快照（库存-SKU）：`stock_key`(`{item_id}:{model_id\|''}`)、`external_item_id`、`external_model_id`、`item_status`、`model_status`、`available`、`reserved`、`stock_info_v2` JSON、`synced_at`；**唯一 (organization_id,store_id,stock_key)** |
 
 ### 枚举取值（应用层校验，库内 VARCHAR）
 - `organization_status`: active / suspended
@@ -236,7 +249,7 @@ erDiagram
 - `audit_result`: success / failure / denied
 - `pii_status`: active / deidentified / purged
 - `dsr_action`: export / delete；`dsr_status`: pending / approved / executing / completed / failed / expired / cancelled
-- `sync_resource`: shop / products / orders；`sync_job_type`: full / incremental；`sync_job_status`: pending/running/succeeded/failed/cancelled
+- `sync_resource`: shop / products / orders / inventory；`sync_job_type`: full / incremental；`sync_job_status`: pending / running / success / partial_success / failed / cancelled（P2.8-03）
 - `agent_task_status`: pending / awaiting_approval / approved / rejected / running / succeeded / failed / cancelled
 
 > 采用 `native_enum=False, create_constraint=False`：库内为 `VARCHAR(32)`，业务层用 Python 枚举约束；便于后续扩展取值而无需改表。
@@ -268,7 +281,7 @@ erDiagram
 
 ```bash
 # backend/ 目录
-alembic -c alembic.ini upgrade head     # 0001 -> ... -> 0008 -> 0009
+alembic -c alembic.ini upgrade head     # 0001 -> ... -> 0008 -> 0009 -> 0010 -> 0011
 alembic -c alembic.ini downgrade base   # 回滚
 alembic -c alembic.ini check            # 校验模型与迁移是否一致
 ```
@@ -320,3 +333,15 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
   - `auth_refresh_tokens`：`user_id`、`token_hash` UK、`family_id`、`jti`、`expires_at`、`revoked_at`、`replaced_by_jti`（轮换+重放撤销）。
   - `password_reset_tokens`：`user_id`、`token_hash` UK、`expires_at`、`used_at`（一次性、短时）。
 - 迁移实测：`upgrade head` / `downgrade 0009_identity_devices` 通过（SQLite 替身；真实 MySQL8 **NOT VERIFIED**）。
+
+## 10. 迁移 0011_catalog_sync（P2.8-03 只读同步镜像）
+
+- `sync_jobs` 新增：`platform`(VARCHAR(32), NOT NULL, default `shopee`，服务端从 store 绑定) / `scope`(JSON，抓取范围快照)。
+- 新表（5 张平台数据镜像，租户级 `TenantMixin` + `AuditMixin`）：
+  - `shopee_products`：商品主表；`external_item_id` 平台原始 id；唯一 `(organization_id, store_id, external_item_id)`。
+  - `shopee_product_skus`：SKU/型号；`product_id`→`shopee_products`（ON DELETE CASCADE）；唯一 `(organization_id, store_id, sku_key)`（`sku_key="{item_id}:{model_id|sku}"`）。
+  - `shopee_orders`：订单主表；买家 PII **仅脱敏占位**（`buyer_name_masked/buyer_phone_masked/buyer_address_masked`），唯一 `(organization_id, store_id, external_order_sn)`。
+  - `shopee_order_items`：订单明细；`order_id`→`shopee_orders`（ON DELETE CASCADE）；唯一 `(organization_id, store_id, order_id, line_key)`。
+  - `shopee_inventory`：库存快照（库存-SKU）；唯一 `(organization_id, store_id, stock_key)`（`stock_key="{item_id}:{model_id|''}"`）。
+- 幂等键说明：SKU/明细/库存因含可空列，采用**非空字符串键列**（`sku_key/line_key/stock_key`）参与唯一约束，避免 SQL `NULL != NULL` 造成重复插入。
+- 迁移实测：`upgrade head` / `downgrade 0010_web_identity` 通过（SQLite DDL 替身；真实 MySQL 8 **NOT VERIFIED**，本机无 Docker/MySQL）。`alembic check` 在 SQLite 反射下会出现若干**与本次无关的历史反射差异**（BigInteger↔INTEGER、命名唯一约束等），本次新增表/列不在差异中；一致性的最终确认需在真实 MySQL 8 执行。
