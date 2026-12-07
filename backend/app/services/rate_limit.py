@@ -1,0 +1,100 @@
+"""PII DSR 最小限流（按 (organization_id, user_id) 计数，超限 429）。
+
+设计（契约 F6）：
+- 窗口内请求计数超过阈值即拒绝（HTTP 429 `rate_limited`）。
+- 存储抽象 ``RateLimitStore``：默认进程内 ``InMemoryRateLimitStore``（无 Redis 也可用，
+  单实例语义）；生产多实例可切换 ``RedisRateLimitStore``（Redis INCR + EXPIRE）。
+- 计数失败（Redis 不可用）时 **fail-open**（放行）——限流是防护性而非安全前置条件，
+  不因限流器故障阻断合法敏感操作；真正强制的安全边界是审批/审计/租户隔离。
+- 真实 Redis 限流 = NOT VERIFIED（本机无 Redis）。
+"""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Protocol
+
+from app.core.config import get_settings
+
+
+class RateLimitedError(RuntimeError):
+    """触发限流（统一映射 HTTP 429 `rate_limited`）。"""
+
+
+class RateLimitStore(Protocol):
+    def incr(self, key: str, window_seconds: int) -> int: ...
+
+
+class InMemoryRateLimitStore:
+    """进程内固定窗口计数（线程安全）。"""
+
+    def __init__(self) -> None:
+        self._data: dict[str, tuple[int, float]] = {}
+        self._lock = threading.Lock()
+
+    def incr(self, key: str, window_seconds: int) -> int:
+        now = time.monotonic()
+        with self._lock:
+            count, reset_at = self._data.get(key, (0, now + window_seconds))
+            if now >= reset_at:
+                count, reset_at = 0, now + window_seconds
+            count += 1
+            self._data[key] = (count, reset_at)
+            return count
+
+    def reset(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+
+class RedisRateLimitStore:
+    """Redis 固定窗口计数（INCR + 首次 EXPIRE）。真实 Redis 未验证。"""
+
+    def __init__(self, redis_client) -> None:  # noqa: ANN001
+        self.redis = redis_client
+
+    def incr(self, key: str, window_seconds: int) -> int:
+        count = int(self.redis.incr(key))
+        if count == 1:
+            self.redis.expire(key, window_seconds)
+        return count
+
+
+_store: RateLimitStore | None = None
+_default_memory_store = InMemoryRateLimitStore()
+
+
+def get_rate_limit_store() -> RateLimitStore:
+    """FastAPI/服务默认存储：进程内实现（无 Redis 也可用）。"""
+    global _store
+    if _store is None:
+        _store = _default_memory_store
+    return _store
+
+
+def reset_rate_limit_store_for_tests(store: RateLimitStore | None) -> None:
+    global _store
+    _store = store
+
+
+def check_rate_limit(
+    *,
+    organization_id: int,
+    user_id: int | None,
+    scope: str = "pii_dsr",
+    store: RateLimitStore | None = None,
+) -> None:
+    """对 (org,user,scope) 计数；超过 ``PII_DSR_RATE_LIMIT_PER_WINDOW`` 抛 RateLimitedError。"""
+    settings = get_settings()
+    limit = int(settings.pii_dsr_rate_limit_per_window)
+    window = int(settings.pii_dsr_rate_limit_window_seconds)
+    if limit <= 0:  # 0/负数 = 关闭限流
+        return
+    store = store or get_rate_limit_store()
+    key = f"ratelimit:{scope}:{organization_id}:{user_id}"
+    try:
+        count = store.incr(key, window)
+    except Exception:  # noqa: BLE001 - 限流器故障 fail-open（不阻断合法敏感操作）
+        return
+    if count > limit:
+        raise RateLimitedError("请求过于频繁，请稍后重试")

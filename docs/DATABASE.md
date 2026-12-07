@@ -1,6 +1,6 @@
 # CrossBorder AI · 数据库设计（DATABASE）
 
-> 状态：阶段 0 **T006 定稿**（Backend 主笔）。核心领域模型已落到 `backend/app/models/` 与 Alembic 迁移 `0002_core_domain_models`；**P1-004** 追加 `0003_encryption_key_version`（加密密钥版本，支持轮换）；**P1-005** 追加 `0004_audit_approval`（审计日志 + 审批流）；**P2-002** 追加 `0005_buyer_pii`（台湾站买家 PII 独立表）。
+> 状态：阶段 0 **T006 定稿**（Backend 主笔）。核心领域模型已落到 `backend/app/models/` 与 Alembic 迁移 `0002_core_domain_models`；**P1-004** 追加 `0003_encryption_key_version`（加密密钥版本，支持轮换）；**P1-005** 追加 `0004_audit_approval`（审计日志 + 审批流）；**P2-002** 追加 `0005_buyer_pii`（台湾站买家 PII 独立表）；**P2.6-002-01** 追加 `0006_store_shop_type`（店铺 shop_type/merchant_id）；**P2.6-003** 追加 `0007_pii_dsr_requests`（PII 数据主体请求导出/删除载体 + AUD-1 审计防篡改 GRANT 脚本）。
 > 唯一权威规则来源：[`PROJECT_BRIEF.md`](PROJECT_BRIEF.md)。
 
 ## 1. 技术选型
@@ -41,6 +41,9 @@ erDiagram
     User ||--o{ ApprovalRequest : "requested/decided"
     Organization ||--o{ OrderBuyerPII : "buyer pii"
     Store ||--o{ OrderBuyerPII : "order pii"
+    Organization ||--o{ PiiDsrRequest : "pii dsr"
+    Store ||--o{ PiiDsrRequest : "targets"
+    ApprovalRequest ||--o{ PiiDsrRequest : "maker-checker"
 
     User {
         bigint id PK
@@ -174,9 +177,30 @@ erDiagram
         datetime retention_expire_at
         datetime deidentified_at
     }
+    PiiDsrRequest {
+        bigint id PK
+        bigint organization_id FK
+        bigint store_id FK
+        varchar external_order_id
+        varchar action "export|delete"
+        varchar status
+        bigint approval_id FK
+        bigint requested_by_user_id
+        text reason
+        json scope
+        varchar idempotency_key "UK(org,key)"
+        varchar confirm_token_hash "HASH"
+        varchar download_token_hash "HASH"
+        datetime download_expires_at
+        json result
+        datetime requested_at
+        datetime decided_at
+        datetime completed_at
+        datetime expires_at
+    }
 ```
 
-## 4. 表字典（15 张）
+## 4. 表字典（16 张）
 
 > 全部 `id BIGINT AUTO_INCREMENT PK`；所有时间列为 `DATETIME`（`created_at/updated_at` 由 DB `CURRENT_TIMESTAMP` 填充）。
 
@@ -197,6 +221,7 @@ erDiagram
 | 13 | `audit_logs` | 组织可空 | 独立审计事件（不可变）：`organization_id`(可空)、`actor_user_id`、`action`、`object_type/object_id`、`result`(success/failure/denied)、`detail` JSON（**脱敏**）、`ip_address/user_agent/trace_id`、`created_at`；索引 (organization_id,created_at)、(object_type,object_id) |
 | 14 | `approval_requests` | 是 | 敏感操作审批：`action`、`object_type/object_id`、`status`(pending/approved/rejected/cancelled)、`requested_by_user_id`、`decided_by_user_id`、`requested_at/decided_at/expires_at`、`reason`、`payload` JSON（**脱敏**）；索引 (organization_id,status) |
 | 15 | `order_buyer_pii` | 是 | 台湾站买家 PII（独立表）：`store_id`、`external_order_id`、`region`、`buyer_name/buyer_phone/buyer_address`（**加密**）、`status`(active/deidentified/purged)、`collected_at`、`retention_expire_at`、`deidentified_at`、`encryption_key_version`；唯一 (organization_id,store_id,external_order_id)；索引 (status,retention_expire_at) |
+| 16 | `pii_dsr_requests` | 是 | PII 数据主体请求（导出/删除，P2.6-003）：`store_id`、`external_order_id`、`action`(export/delete)、`status`(pending/approved/executing/completed/failed/expired/cancelled)、`approval_id`→approval_requests、`requested_by_user_id`(NOT NULL)、`reason`(**NOT NULL**)、`scope` JSON、`idempotency_key`、`confirm_token_hash`/`download_token_hash`（**仅 Hash**）、`download_expires_at`、`result` JSON（无明文）、`requested_at/decided_at/completed_at/expires_at`；**唯一 (organization_id,idempotency_key)**；索引 (organization_id,status)、(organization_id,action) |
 
 ### 枚举取值（应用层校验，库内 VARCHAR）
 - `organization_status`: active / suspended
@@ -210,6 +235,7 @@ erDiagram
 - `approval_status`: pending / approved / rejected / cancelled
 - `audit_result`: success / failure / denied
 - `pii_status`: active / deidentified / purged
+- `dsr_action`: export / delete；`dsr_status`: pending / approved / executing / completed / failed / expired / cancelled
 - `sync_resource`: shop / products / orders；`sync_job_type`: full / incremental；`sync_job_status`: pending/running/succeeded/failed/cancelled
 - `agent_task_status`: pending / awaiting_approval / approved / rejected / running / succeeded / failed / cancelled
 
@@ -239,7 +265,7 @@ erDiagram
 
 ```bash
 # backend/ 目录
-alembic -c alembic.ini upgrade head     # 0001 -> 0002 -> 0003 -> 0004 -> 0005
+alembic -c alembic.ini upgrade head     # 0001 -> 0002 -> 0003 -> 0004 -> 0005 -> 0006 -> 0007
 alembic -c alembic.ini downgrade base   # 回滚
 alembic -c alembic.ini check            # 校验模型与迁移是否一致
 ```
@@ -249,6 +275,10 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
 - `alembic check` → "No new upgrade operations detected"（模型与迁移一致）；
 - `alembic downgrade base` → exit 0，仅余 `alembic_version`；
 - `alembic upgrade head --sql`（MySQL 方言）→ `BIGINT AUTO_INCREMENT`、`VARCHAR(32)`、`DEFAULT CURRENT_TIMESTAMP`，以及 `ALTER TABLE ... ADD COLUMN encryption_key_version INTEGER NOT NULL DEFAULT '1'` 的合法 MySQL 8 DDL。
+
+### 7.0 PII DSR 表与 AUD-1 账号分离（P2.6-003）
+- 迁移 `0007_pii_dsr_requests` 创建 `pii_dsr_requests`（表字典 #16）。`requested_by_user_id` 与 `reason` 均为 **NOT NULL**（F7，与契约 §1.2 一致，应用层已校验 reason 非空）。token 仅存 hash；结果摘要无 PII 明文；审批后状态反映 `approved`（pending→approved→executing→completed，F4）。
+- **迁移账号 / 运行账号分离**：DDL 由独立「迁移账号」执行（`alembic upgrade`）；应用使用「运行账号」（仅 DML，无 DDL）。运行账号对 `audit_logs` **仅 SELECT/INSERT**（禁 UPDATE/DELETE，**逐表最小授权**，绝不对库级 `crossborder.*` 授 UPDATE/DELETE），参考脚本 [`backend/alembic/audit_grants.sql`](../backend/alembic/audit_grants.sql)。准确表述：DB 权限仅约束应用运行账号；DBA 拥有更高权限，仍可篡改——不宣称管理员无法篡改（AUD-1 / SECURITY.md §6.6）。
 
 ### 7.1 加密密钥版本与轮换（P1-004）
 - `platform_credentials.encryption_key_version`、`oauth_states.encryption_key_version` 记录该行密文使用的密钥版本（默认 1）。
@@ -260,6 +290,7 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
 
 - ✅ `audit_logs` 独立事件表与 `approval_requests` 审批流（P1-005）。
 - ✅ `order_buyer_pii` 买家 PII 独立表（P2-002）；自动清理默认禁用，需 `PII_CLEANUP_ENABLED`+`PII_LEGAL_ACK`（P2-FIX-05）。
+- ✅ `pii_dsr_requests` PII 数据主体请求表（P2.6-003，迁移 `0007`）+ AUD-1 审计防篡改 GRANT 脚本（`backend/alembic/audit_grants.sql`）。
 - **规划（设计未落地）**：`stores.shop_type`（Local / Cross Border）字段与 capabilities 设计，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)（Alembic 草案，未应用）。
-- PII 导出/删除受控 API（SEC-P2，仅设计，见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)）。
+- PII 导出/删除受控 API（SEC-P2）已实现（P2.6-003），表结构见 `pii_dsr_requests`。
 - 数据保留/归档、软删除策略、分区与索引优化按真实数据量再评估。

@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     pii_cleanup_enabled: bool = False
     pii_legal_ack: str | None = None
 
+    # --- PII 数据主体请求（DSR）受控导出/删除（P2.6-003 SEC-P2）---
+    # confirm_token 有效期（发起时至二次确认，默认 5 分钟）。
+    pii_dsr_confirm_token_ttl_seconds: int = 300
+    # 导出下载链接有效期（≤15 分钟，硬上限；非永久公开 URL）。
+    pii_dsr_download_ttl_seconds: int = 900
+    # 导出文件临时存放目录（留空则使用系统临时目录）；执行后/下载后清理。
+    pii_dsr_export_dir: str | None = None
+    # 限流（按 organization_id+user_id 固定窗口）：窗口内允许的最大请求数（<=0 关闭）。
+    pii_dsr_rate_limit_per_window: int = 30
+    pii_dsr_rate_limit_window_seconds: int = 60
+
     # --- 平台级应用凭证（Partner ID/Key，由平台统一；不要求卖家提供）---
     # 与店铺 Token 分离；仅服务端内部使用，不进日志/响应。
     shopee_partner_id: str | None = Field(default=None, repr=False)

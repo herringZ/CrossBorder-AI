@@ -156,10 +156,33 @@
 - **数据主体权利**：`export_subject_pii`（导出）、`delete_subject_pii`（删除并置 purged）。
 - 状态：机制已实现并以合成数据单测验证；真实 PII 处理/真实清洗/真实 MySQL/Celery 触发 **NOT VERIFIED**（无凭证/Sandbox/Docker）。
 
-### 6.5 PII 导出/删除权限设计与生产禁用开关（P2-FIX-05）
+### 6.5 PII 导出/删除受控 API（SEC-P2，P2.6-003 **已实现**）
 
-- **导出/删除 API 权限设计**（SEC-P2，**仅设计未实现**）：仅 `owner/admin`；租户隔离；**二次确认**（confirm+reason+step-up）；**职责分离审批**（申请人≠审批人，复用 `ApprovalService`/`ApprovalGuard`）；全过程写 `audit_logs`（不含 PII 明文）。详见 [`P2_SECURITY_REVIEW.md`](P2_SECURITY_REVIEW.md)。
-- **自动清理生产禁用开关**（已实现）：`PiiRetentionService.run_cleanup` 默认 **disabled**；必须 `PII_CLEANUP_ENABLED=true` **且** `PII_LEGAL_ACK=<法务确认凭据>` 齐备才执行；缺失时 **no-op** + `pii.cleanup_skipped` 审计 + WARN 日志。**严禁在无法务确认时对真实 PII 启用自动清理。**
+- **端点**：`POST/GET /api/v1/pii/export-requests`（`/{id}`、`/{id}/confirm`、`/{id}/download`）与 `POST/GET /api/v1/pii/deletion-requests`（`/{id}`、`/{id}/confirm`）。详见 [`API_SPEC.md`](API_SPEC.md) §5.6。
+- **实现位置**：模型 `app/models/pii_dsr.py::PiiDsrRequest`（`pii_dsr_requests`，迁移 `0007_pii_dsr_requests`）；Service `app/services/pii_dsr_service.py::PiiDsrService`；API `app/api/pii.py`。**复用** `PiiService`/`ApprovalService`/`ApprovalGuard`/`AuditService`/`TenantScopedRepository`，不新造审批/审计引擎。
+- **授权**：仅 `owner/admin` 发起/审批/执行/下载；`operator/viewer` 仅可读脱敏状态；org/role 仅来自服务端（SEC-1）；org+store 归属校验（跨租户 403 / 不存在 404）。
+- **maker-checker**：审批复用 `/api/v1/approvals/{id}/approve`；执行前 `ApprovalGuard.ensure_approved`，且**申请人==审批人 → 403 + 写 `pii.access_denied` 审计**。
+- **二次确认 + 一次性 token（F5 绑定）**：发起时服务端签发 `confirm_token`（TTL≈5min，存 **hash**），**绑定发起 `user+org+action+order`——仅发起人可使用，他人 confirm → 403**；导出成功后签发 `download_token`（TTL≤15min 硬上限，存 **hash**，非永久公开 URL），下载重新鉴权（同租户+未过期+未消费），**消费后立即失效并清理临时文件**。
+- **状态机（F4）**：`pending → approved → executing → completed/failed`，`pending/approved` 可 `cancelled/expired`；审批通过后 `GET` 状态反映 `approved`（服务端据 approval 状态协调，不泄漏内部）；**终态不可变**（非法流转 409）；幂等：同 `(org, idempotency_key)` 返回同一请求，重复 confirm 对 completed 幂等、executing 409。
+- **审计（fail-closed）+ 顺序（F3）**：`pii.export_requested/delete_requested/export_confirmed/delete_confirmed/export_executed/delete_executed/export_downloaded/access_denied`；**成功审计（export_executed/delete_executed）与明文持久化/PII 删除的 fail-closed 先后完成：审计失败即删除已写文件 + 回滚，绝不留孤儿文件、绝不先执行后补审计**；审计写入失败 → 拒绝执行，返回 503 `audit_failed`，且不执行任何 PII 操作。
+- **导出明文落盘（F2）**：明文只写入**受限私有目录**（默认 `<temp>/crossborder_pii_dsr`，目录 0700、文件 0600，非全局可写）；按 `download_expires_at` **惰性清理**（`GET`/下载访问时检测过期即删并失效令牌）；**所有失败路径（导出执行失败、成功审计失败、未下载过期、取消/失败态）均删除临时文件**。
+- **限流（F6，已实现）**：按 `(organization_id, user_id)` 固定窗口计数（`PII_DSR_RATE_LIMIT_PER_WINDOW` 默认 30 / `PII_DSR_RATE_LIMIT_WINDOW_SECONDS` 默认 60），超限返回 **429 `rate_limited``；默认进程内计数，生产多实例可切 Redis 实现；限流器自身故障 **fail-open**（限流为防护性，非安全前置；强制边界仍是审批/审计/租户隔离）。**真实 Redis 限流 = NOT VERIFIED**。
+- **无明文**：PII 明文仅经一次性受控下载可见；日志/审计 detail/结果摘要/错误信息均不含明文；`confirm_token`/`download_token` 仅存 hash。
+- **不绕过加密与保留策略**：删除经 `PiiService.delete_subject_pii`（清空 `EncryptedString` 字段并置 `PURGED`）；90 天自动清理生产禁用开关保持默认关闭，本批不改其启用逻辑。
+- 验证：以合成数据单测验证（`tests/test_pii_dsr_api.py`，含 F1–F7 正向/负向用例）；**真实 MySQL8/Redis 运行 = NOT VERIFIED**（无 Docker）。
+
+### 6.6 AUD-1 审计防篡改（DB 层，P2.6-003 / T4）
+
+- **应用运行账号对 `audit_logs` 仅 SELECT/INSERT，禁止 UPDATE/DELETE**（DB GRANT）。参考脚本：[`backend/alembic/audit_grants.sql`](../backend/alembic/audit_grants.sql)。
+- **权限语义（F1，正确写法）**：**逐业务表按需授予最小 DML**；`audit_logs` 仅 `GRANT SELECT, INSERT`。**绝不对库级 `crossborder.*` 授予 UPDATE/DELETE 再表级 REVOKE**——MySQL 权限跨级叠加，库级授权无法被表级 REVOKE 撤销，且 REVOKE 不存在的表级权限会报错中止。先 `REVOKE ALL PRIVILEGES, GRANT OPTION` 清历史宽权限，再逐表最小授予。
+- **迁移账号与运行账号分离**：DDL/迁移由独立「迁移账号」（`alembic upgrade`，需 CREATE/ALTER/DROP）执行；应用进程使用「运行账号」（仅 DML，`DATABASE_URL` 指向它）。`.env.example` 已说明。
+- **准确表述（不夸大）**：该 DB 权限边界**只约束应用运行账号**；**DBA/管理员拥有更高权限，仍可篡改**——本机制防止应用进程（或被攻陷进程/凭该账号）篡改或删除审计，**不宣称管理员也无法篡改**。
+- **敏感操作审计 fail-closed**：应用层审计写入失败即拒绝执行（见 §6.5），不先执行后补审计。
+- 状态：脚本/文档已交付；**真实 MySQL 8 权限执行/篡改验证 = NOT VERIFIED**（本机无 Docker/MySQL）。单测对脚本做**语义断言**（不存在库级 `crossborder.*` 授权、audit_logs 授权行仅 SELECT/INSERT、逐表最小授权、账号分离、含 DBA 说明）。
+
+### 6.7 自动清理生产禁用开关（P2-FIX-05，保持不变）
+
+- `PiiRetentionService.run_cleanup` 默认 **disabled**；必须 `PII_CLEANUP_ENABLED=true` **且** `PII_LEGAL_ACK=<法务确认凭据>` 齐备才执行；缺失时 **no-op** + `pii.cleanup_skipped` 审计 + WARN 日志。**严禁在无法务确认时对真实 PII 启用自动清理。**
 - 配置：`PII_CLEANUP_ENABLED`(默认 false)、`PII_LEGAL_ACK`(默认空)、`PII_RETENTION_DAYS`(90)、`PII_CLEANUP_MODE`(deidentify)。
 
 ## 7. 传输 / 会话 / 容器
@@ -196,7 +219,9 @@
 | 不持久化物流标签（巡检测试） | **已验证**（无标签字段） |
 | 90 天规则官方原文适用范围 | **NOT VERIFIED**（官方 SPA 抓不到正文，须回填官方 URL） |
 | PII 自动清理生产禁用开关（PII_CLEANUP_ENABLED + PII_LEGAL_ACK 缺一即 no-op + 审计） | **已验证**（pytest） |
-| PII 导出/删除 API 权限设计（SEC-P2） | **仅设计**（P2_SECURITY_REVIEW.md），未实现 |
+| PII 导出/删除受控 API（SEC-P2）：端点/权限/maker-checker/幂等/短时下载/一次性/fail-closed/无明文 | **已验证逻辑**（pytest `test_pii_dsr_api.py`）；真实 MySQL8/Redis **NOT VERIFIED** |
+| AUD-1：应用账号对 audit_logs 仅 SELECT/INSERT、禁 UPDATE/DELETE、逐表最小授权、账号分离 | **脚本+文档已交付 + 单测语义断言**（无库级 UPDATE/DELETE 授权、audit_logs 仅 SELECT/INSERT）；真实 MySQL 8 权限/篡改 **NOT VERIFIED** |
+| PII DSR 导出明文受限落盘(0600)/惰性清理/失败删文件、审计先于持久化、状态反映 approved、confirm_token 绑定发起人、限流 429（F1–F7） | **已验证逻辑**（pytest 正/负向用例）；真实 MySQL8/Redis **NOT VERIFIED** |
 | SEC-1 成员实时校验：JWT role/org 不可信（以 DB 为准） | **已验证**（pytest `test_membership_enforcement.py`） |
 | SEC-1 禁用/退组/角色降级即时生效 | **已验证**（pytest） |
 | SEC-1 组织不存在 404 / 组织非激活 403 / 伪造 X-Organization-Id 忽略 | **已验证**（pytest） |

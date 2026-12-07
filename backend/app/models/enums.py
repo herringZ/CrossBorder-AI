@@ -132,6 +132,29 @@ class AuditResult(str, enum.Enum):
     DENIED = "denied"
 
 
+class DsrAction(str, enum.Enum):
+    """P2.6-003 PII 数据主体请求动作。"""
+
+    EXPORT = "export"
+    DELETE = "delete"
+
+
+class DsrStatus(str, enum.Enum):
+    """P2.6-003 PII DSR 请求状态机（终态不可变）。
+
+    pending -> approved -> executing -> completed / failed
+    pending/approved -> cancelled；pending/approved -> expired（超时）
+    """
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    EXECUTING = "executing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
 class PIIStatus(str, enum.Enum):
     ACTIVE = "active"
     DEIDENTIFIED = "deidentified"

@@ -105,6 +105,29 @@
 
 > OAuth 为 **Mock**（`MockShopeeTokenExchanger`），真实 Shopee 授权/兑换 **NOT VERIFIED**；`shop_type/merchant_id` 解析当前返回 `unknown/None`（禁止猜测）。
 
+## 5.6 PII 导出/删除受控 API（SEC-P2，P2.6-003）
+
+> 复用 `PiiService`/`ApprovalService`/`ApprovalGuard`/`AuditService`/`TenantScopedRepository`。载体为独立表 `pii_dsr_requests`（迁移 `0007_pii_dsr_requests`）。`{id}` 为 DSR 请求 id，`approval_id` 关联 `approval_requests`。
+
+| 方法 | 路径 | 认证/角色 | 说明 |
+|---|---|---|---|
+| POST | `/api/v1/pii/export-requests` | owner/admin | 发起导出申请（创建 approval，`pending`）。body `{store_id, external_order_id, reason(必填), scope?}`；`Idempotency-Key` 头幂等。**首次响应返回一次性 `confirm_token` 明文**（仅此一次）。org+store 归属校验；跨租户 store 403 / 店铺或订单不存在 404 |
+| GET | `/api/v1/pii/export-requests/{id}` | 任意（脱敏） | 查导出申请状态；跨租户 403 / 不存在 404 |
+| POST | `/api/v1/pii/export-requests/{id}/confirm` | owner/admin | 审批通过后二次确认并执行导出。body `{confirm_token}`（**绑定发起人，他人使用 403**）；成功返回一次性 `download_token` 与 `download_url`（短时 ≤15min）。未审批 403、token 无效/过期/非本人 403、`executing` 409、已完成 200 幂等（不再签发下载令牌） |
+| GET | `/api/v1/pii/export-requests/{id}/download?token=` | owner/admin | 重新鉴权下载（同租户+token 未过期/未消费）；写 `pii.export_downloaded` 审计；**消费后立即失效**（二次下载 403）。非永久公开 URL。过期/失败态惰性清理临时文件 |
+| POST | `/api/v1/pii/deletion-requests` | owner/admin | 发起删除申请（创建 approval，`pending`）；语义同 export，首次返回 `confirm_token` |
+| GET | `/api/v1/pii/deletion-requests/{id}` | 任意（脱敏） | 查删除申请状态 |
+| POST | `/api/v1/pii/deletion-requests/{id}/confirm` | owner/admin | 审批通过后二次确认并执行删除（置 PII `purged`，清空加密 PII 字段） |
+
+- **maker-checker**：审批走既有 `POST /api/v1/approvals/{id}/approve`；执行前 `ApprovalGuard.ensure_approved` + **申请人==审批人 → 403 且写 `pii.access_denied` 审计**。
+- **幂等**：同 `(org, Idempotency-Key)` 重复提交返回同一 DSR；重复 confirm 对 `completed` 返回 200 幂等、对 `executing` 返回 409。
+- **状态机**：`pending → approved → executing → completed/failed`；审批通过后 `GET` 反映 `approved`；`pending/approved` 可 `cancelled/expired`；终态不可变（非法流转 409）。
+- **审计 fail-closed + 顺序**：审计写入失败 → **503 `audit_failed`**，且不执行任何 PII 操作（先审计成功再执行）；成功审计（export_executed/delete_executed）失败时删除已写明文文件并回滚，**绝不留孤儿文件**。
+- **导出明文落盘**：明文仅写入受限私有目录（0700 dir / 0600 file），按 `download_expires_at` 惰性清理，所有失败路径删除临时文件。
+- **限流**：按 `(org,user)` 固定窗口，超限 **429 `rate_limited`**（`PII_DSR_RATE_LIMIT_PER_WINDOW`/`..._WINDOW_SECONDS`；默认进程内计数，生产可切 Redis；故障 fail-open）。
+- **无明文**：PII 明文仅经一次性受控下载可见；日志/审计 detail/结果摘要/错误信息均不含明文。`confirm_token`/`download_token` 仅存 hash（SHA-256）。
+- 角色：operator/viewer 发起/审批/确认/下载均 **403**（可读状态，脱敏）。
+
 ## 6. 店铺授权状态机
 
 ```
@@ -160,11 +183,18 @@ AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
 | GET | `/api/v1/oauth/authorize` | authorize |
 | GET | `/api/v1/oauth/callback` | callback |
 | GET | `/api/v1/oauth/status` | oauth_status |
+| POST | `/api/v1/pii/export-requests` | create_export_request |
+| GET | `/api/v1/pii/export-requests/{dsr_id}` | get_export_request |
+| POST | `/api/v1/pii/export-requests/{dsr_id}/confirm` | confirm_export_request |
+| GET | `/api/v1/pii/export-requests/{dsr_id}/download` | download_export_request |
+| POST | `/api/v1/pii/deletion-requests` | create_deletion_request |
+| GET | `/api/v1/pii/deletion-requests/{dsr_id}` | get_deletion_request |
+| POST | `/api/v1/pii/deletion-requests/{dsr_id}/confirm` | confirm_deletion_request |
 
 > 自动核对：`python scripts/ci/check_api_spec.py`（校验上述路径/方法存在于 `app.routes` 且本文含对应路径）。
 
 ## 11. 未实现 / NOT VERIFIED
-- **PII 导出/删除 API（SEC-P2）**：仅设计（`docs/P2_SECURITY_REVIEW.md`），未实现。
+- **PII 导出/删除受控 API（SEC-P2）**：**已实现**（P2.6-003，见 §5.6；单测覆盖）；真实 MySQL8/Redis 运行 **NOT VERIFIED**。
 - **标准分页（limit/offset）**：约定存在，stores/approvals 列表尚未接入。
 - **真实 Shopee OAuth / 数据 API / Token 刷新**：Mock，**NOT VERIFIED**（无凭证/Sandbox）。
 - **真实 MySQL8 / Redis / Celery Beat 触发**：本机无法真跑，**NOT VERIFIED**（见 runlogs）。

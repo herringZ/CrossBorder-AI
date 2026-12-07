@@ -9,10 +9,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.security.approval import ApprovalRequiredError
-from app.security.errors import AuthenticationError, AuthorizationError
+from app.security.errors import (
+    AuditFailedError,
+    AuthenticationError,
+    AuthorizationError,
+)
 from app.security.membership import OrganizationNotFoundError
 from app.security.tenant import TenantAccessError
 from app.services.approval_service import InvalidApprovalTransition
+from app.services.rate_limit import RateLimitedError
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -68,4 +73,23 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=404,
             content={"detail": str(exc) or "组织不存在", "code": "organization_not_found"},
+        )
+
+    @app.exception_handler(AuditFailedError)
+    async def _handle_audit_failed(
+        request: Request, exc: AuditFailedError
+    ) -> JSONResponse:
+        # fail-closed：审计写入失败 -> 503 audit_failed，且未执行 PII 操作
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "审计写入失败，操作已拒绝", "code": "audit_failed"},
+        )
+
+    @app.exception_handler(RateLimitedError)
+    async def _handle_rate_limited(
+        request: Request, exc: RateLimitedError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": str(exc) or "请求过于频繁", "code": "rate_limited"},
         )
