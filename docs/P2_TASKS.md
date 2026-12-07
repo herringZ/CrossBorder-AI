@@ -65,6 +65,38 @@
 
 ---
 
+## 二之四、Phase 2.6-004 子任务状态表
+
+> 依据 [`P2_6_003_004_CONTRACT.md`](P2_6_003_004_CONTRACT.md) §2 / [ADR-0004](ADR/0004-capability-driven-shopee-adapter.md)；详见 [`P2_6_004_ACCEPTANCE.md`](P2_6_004_ACCEPTANCE.md)。基线 HEAD=`407e019`（33 commits）。**P2.6-004 全部为未提交工作树，待 Tech Lead 串行提交（哈希回填验收报告附录 A）。**
+
+| 编号 | 任务 | Owner | 状态 | 交付物 | Commit |
+|---|---|---|---|---|---|
+| **P2.6-004-01** | 能力驱动 Shopee Adapter 实现（商品/订单/库存只读 Mock） | Platform | 已完成（Mock；真实 NOT VERIFIED）；**未提交** | `backend/app/adapters/platforms/shopee/**`（23 文件）、`backend/tests/test_shopee_adapter.py`（40 项）、文档（ADR-0004=Implemented(Mock)、契约§13、SHOPEE_INTEGRATION、MCP_TOOLS§11） | `af24ccb` |
+| **P2.6-004-02** | 实现审查（独立 Reviewer 质量门） | Reviewer | **pass**（逐条契约§2 + ADR-0004 满足；仅 low 建议） | 审查结论 | 不适用 |
+| **P2.6-004-03** | QA：Adapter Mock 全场景与全量回归 | QA | 已完成（**51 项全通过**；未删既有用例）；**未提交** | `qa/test_p2_6_004_shopee_adapter.py`、`QA_STRATEGY_PHASE2.md §11` | `52838b6` |
+| **P2.6-004-ACCEPT** | P2.6-004 验收报告（CTO §六 8 项） | Docs | 已完成 | `P2_6_004_ACCEPTANCE.md`、本文件更新 | 随本报告提交 |
+
+> 真实测试：`tests/test_shopee_adapter.py` **40 passed**；全量 backend **167 passed/3 skipped**；`qa/test_p2_6_004_shopee_adapter.py` **51 passed**；全量 qa **217 passed/2 skipped**。**真实 Shopee Open Platform（Mock，无 Partner Key/未联调）、真实限流 QPS/网络超时、真实 MySQL8/Redis/Celery = NOT VERIFIED。** 写能力保持 DISABLED，**不得进入 Phase 3。**
+
+---
+
+## 二之五、Phase 2.6-003 子任务状态表
+
+> 依据 [`P2_6_003_004_CONTRACT.md`](P2_6_003_004_CONTRACT.md) §1/§3、[ADR-0003](ADR/0003-pii-dsr-approval-design.md)；详见 [`P2_6_003_ACCEPTANCE.md`](P2_6_003_ACCEPTANCE.md)。基线 HEAD=`407e019`（33 commits）。**P2.6-003 全部为未提交工作树，待 Tech Lead 串行提交（哈希回填验收报告附录 A）。**
+
+| 编号 | 任务 | Owner | 状态 | 交付物 | Commit |
+|---|---|---|---|---|---|
+| **P2.6-003-01** | SEC-P2 PII 导出/删除 API + AUD-1 实现 | Backend | 已完成（SQLite 替身/真实测试；真实中间件 NOT VERIFIED）；**未提交** | `app/api/pii.py`、`services/pii_dsr_service.py`、`rate_limit.py`、`models/pii_dsr.py`、`repositories/pii_dsr.py`、alembic `0007`、`audit_grants.sql`、`tests/test_pii_dsr_api.py`、`docs/{API_SPEC,SECURITY,DATABASE}.md` | `02b3862` |
+| **P2.6-003-02** | 实现审查 round1 | Reviewer | **needs_revision**（F1 high + F2/F3/F4 medium + F5/F6/F7 low） | 审查结论 | 不适用 |
+| **P2.6-003-03** | 修复 round1（F1–F7） | Backend | 已完成（F1–F7 全修） | 同上文件内改动 | `02b3862` |
+| **P2.6-003-04** | 复评 round2（F1–F7 验证） | Reviewer | **pass**（F1–F7 全部闭合） | 复评结论 | 不适用 |
+| **P2.6-003-05** | QA：SP2-M01~M10 + F1~F6 与全量回归 | QA | 已完成（**47 项：46 passed+1 skip**；未删既有用例）；**未提交** | `qa/test_sec_p2_pii_api.py`、`QA_STRATEGY_PHASE2.md §10` | `52838b6` |
+| **P2.6-003-ACCEPT** | P2.6-003 验收报告（CTO §六 8 项） | Docs | 已完成 | `P2_6_003_ACCEPTANCE.md`、本文件更新 | 随本报告提交 |
+
+> 真实测试：`tests/test_pii_dsr_api.py` **26 passed**；`qa/test_sec_p2_pii_api.py` **46 passed/1 skipped**；全量 backend **167 passed/3 skipped**；全量 qa **217 passed/2 skipped**。**真实 MySQL8/Redis/Celery、AUD-1 DB GRANT 真实执行、0600 POSIX、F7 迁移真实执行 = NOT VERIFIED。** 90 天清理生产开关保持默认关闭，**不得进入 Phase 3。**
+
+---
+
 ## 三、本轮 DAG
 ```
 Wave1: P2-001(Platform) | P2-002(Backend)
@@ -92,3 +124,5 @@ Wave3: P2-ACCEPT(Docs)←P2-001/002/002-QA/003
 | 2026-12-06 | 修复 NEW-1（P2-FIX-06，QA 门控 fixture + 默认禁用 no-op 用例）；**qa 94 passed 全绿**；逐任务提交 P2-FIX-03/04/05/06+FINAL：9135d26/4f0e6ba/4cda1bf/36707d9/940f611 | Lead |
 | 2026-12-06 | 新增 Phase 2.5 任务状态表（P2.5-001~005/004-QA/ACCEPT）：P2.5-001 达成；P2.5-002 部分(Actions NV)；P2.5-003 部分(ISV NV)；P2.5-004/004-QA/005 仅设计未实现；P2.5-ACCEPT 完成。详见 P2_5_ACCEPTANCE.md | Docs |
 | 2026-12-07 | 新增 Phase 2.6-002 子任务状态表（01~08 + ACCEPT）：01~07 已提交（f71a59f/64b554a/e9fa133/6e8a474/158a18c/589fde2/891c2a5）；08 QA 测试全绿但未提交；backend 101/3、qa 121、check_api_spec 17；真实 Shopee/MySQL/Redis/Celery = NOT VERIFIED | Docs |
+| 2026-12-07 | 新增 Phase 2.6-004 子任务状态表（01 实现 / 02 审查 pass / 03 QA 51 项 + ACCEPT）：能力驱动 Shopee Adapter（商品/订单/库存只读 Mock）完成；backend 167/3、qa 217/2、adapter 40、qa adapter 51 全绿；真实 Shopee/MySQL/Redis/Celery = NOT VERIFIED；未进 Phase 3；Git 待 Tech Lead 串行提交回填 | Docs |
+| 2026-12-07 | 新增 Phase 2.6-003 子任务状态表（01 实现 / 02 审查 round1 needs_revision→ 03 修复 F1–F7 → 04 复评 pass / 05 QA 47 项 + ACCEPT）：SEC-P2 PII 导出/删除 API + AUD-1 审计防篡改完成并经质量门闭合；tests/test_pii_dsr_api.py 26、qa/test_sec_p2_pii_api.py 46+1skip、backend 167/3、qa 217/2 全绿；真实 MySQL8/Redis/Celery、AUD-1 DB GRANT、0600、F7 迁移 = NOT VERIFIED；未进 Phase 3；Git 待 Tech Lead 串行提交回填 | Docs |
