@@ -37,6 +37,10 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.pii_cleanup",
         "schedule": crontab(hour=3, minute=0),
     },
+    "token-refresh": {
+        "task": "app.tasks.token_refresh",
+        "schedule": crontab(minute="*/30"),
+    },
 }
 
 
@@ -57,5 +61,6 @@ def ping_task(self) -> dict:  # noqa: ANN001
     }
 
 
-# 注册 PII 清理任务与 beat（导入即注册到 celery_app）
+# 注册 PII 清理 / Token 刷新任务与 beat（导入即注册到 celery_app）
 from app.tasks import pii_cleanup  # noqa: E402,F401
+from app.tasks import token_refresh  # noqa: E402,F401

@@ -114,6 +114,15 @@
 - 租户隔离：PlatformAccount/Store 访问经 `assert_tenant_access`/`TenantScopedRepository`；跨租户 403。
 - 说明：`AccountStatus`/`StoreStatus` 新增取值写入既有 VARCHAR 列（`native_enum=False`），**无 schema 变更、无需迁移**。
 
+### 5.5 Token 自动刷新（P2.6-002-05）
+
+- 任务/调度：`app/tasks/token_refresh.py`（`app.tasks.token_refresh`），Celery Beat `token-refresh` 每 30 分钟扫描临期 access token（默认 `TOKEN_REFRESH_ENABLED=false` 不运行）。
+- **分布式锁**：`lock:token_refresh:{credential_id}`，Redis `SET NX EX`（`TOKEN_REFRESH_LOCK_TTL_SECONDS` 默认 60s），拿不到跳过本轮（审计 `token.refresh_skipped_locked`）。
+- **原子更新**：仅当 `rotated_at` 未变（无并发更新）才写入新 token（`UPDATE ... WHERE id=? AND rotated_at=?`，rowcount==1）；否则 `skipped_stale`，**禁止旧覆盖新**（审计 `token.refresh_skipped_stale`）。
+- **失败/退避**：指数退避 `base*2^(attempts-1)`（上限），状态记录于 Redis `refresh:state:{credential_id}`（`refresh_status/failure_reason/attempts/next_retry_at`，避免 DB schema 变更）；`refresh_token` 失效（invalid_grant 等）→ 凭证 `EXPIRED` + 店铺授权 `EXPIRED`（需重授权）。
+- **审计**：`token.refresh_success/refresh_failed/refresh_skipped_locked/refresh_skipped_stale`，detail 不含 token 明文。
+- 刷新调用经 `Refresher` 协议注入；默认 `UnconfiguredRefresher`（fail-closed，不伪造成功）。**真实 Shopee 刷新、真实 Redis 锁/Beat 触发 = NOT VERIFIED**（无凭证/Redis/Worker）。
+
 ## 6. 审计与审批（P1-005）
 
 ### 6.1 独立审计日志 `audit_logs`
@@ -196,6 +205,7 @@
 | 凭证状态/到期判定/刷新前置/非法流转 | **已验证**（pytest） |
 | 店铺授权状态机（合法/非法流转/解绑/重授权） | **已验证**（pytest） |
 | 平台应用凭证掩码/内部 require/缺失 fail-closed + 与店铺 token 分离 | **已验证**（pytest） |
+| Token 刷新：Redis 锁互斥 / 原子更新不覆盖 / 失效→凭证&店铺 EXPIRED / 退避 / 审计无明文 | **已验证逻辑**（pytest `test_token_refresh.py`）；真实 Redis/Beat/Shopee 刷新 **NOT VERIFIED** |
 | 真实 MySQL 8 加密列落库 | **未验证**（本机无 MySQL，见迁移说明） |
 
 ## 9. OAuth 安全加固（P1-006，实现）
