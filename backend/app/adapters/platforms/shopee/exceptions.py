@@ -98,6 +98,16 @@ class UpstreamError(ShopeeAdapterError):
     code = "upstream_error"
 
 
+class SchemaValidationError(UpstreamError):
+    """上游响应结构不符合约定（包络 / 已知字段类型校验失败）。
+
+    属于"上游返回了预期之外的结构"，**不可重试**（fail-closed），与参数本地校验
+    ``ValidationError`` 区分：后者是调用方入参不合法。
+    """
+
+    code = "schema_validation_error"
+
+
 class PartialFailureError(ShopeeAdapterError):
     """批量部分失败（保留 success_list / failure_list）。"""
 

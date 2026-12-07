@@ -15,6 +15,7 @@ import abc
 from ..auth import CredentialProvider
 from ..capabilities import CapabilitySet
 from ..client import RetryPolicy, ShopeeClient, resilient_call
+from ..exceptions import AuthenticationError
 from ..models import (
     Capability,
     PageResult,
@@ -22,6 +23,7 @@ from ..models import (
 )
 from ..registry import CapabilityRegistry
 from ..signer import SHOP, build_signed_query
+from ..token_manager import TokenManager
 from ..dto.common import OrderListQuery, PageQuery, ProductListQuery
 from ..dto.product import ProductDetail, ProductExtra, ProductModels, ProductSummary, StockInfo, VariationTree
 from ..dto.order import OrderDetail, OrderSummary, ShipmentSummary
@@ -88,12 +90,15 @@ class BaseShopeeAdapter(ShopeeShopAdapter):
         registry: CapabilityRegistry | None = None,
         retry: RetryPolicy | None = None,
         region: str = "TW",
+        token_manager: TokenManager | None = None,
     ) -> None:
         self.client = client
         self.cred = credential_provider
         self.registry = registry or CapabilityRegistry()
         self.retry = retry or RetryPolicy()
         self.region = region
+        # 可选：令牌生命周期协调（默认 None -> 行为与既有完全一致，向后兼容）。
+        self.token_manager = token_manager
 
     # --- 能力解析 & 门控 ---
     def capabilities(
@@ -153,9 +158,21 @@ class BaseShopeeAdapter(ShopeeShopAdapter):
 
     def _call(self, auth: ShopAuthorizationContext, api_path: str, *, api_name: str, extra: dict | None = None):
         params = self._signed_params(auth, api_path, extra)
-        return resilient_call(
-            self.client, api_path, api_name=api_name, method="GET", params=params, retry=self.retry
-        )
+        try:
+            return resilient_call(
+                self.client, api_path, api_name=api_name, method="GET", params=params, retry=self.retry
+            )
+        except AuthenticationError:
+            # Token 管理（可选，默认关闭）：令牌失效/过期时经 TokenManager 协调刷新，
+            # 刷新成功则**重新签名**后重试一次；否则原样抛出（fail-closed）。
+            # 真实刷新未接入（NOT VERIFIED）时 try_refresh 返回 False，行为等同默认。
+            tm = self.token_manager
+            if tm is None or not tm.try_refresh(auth.token_ref):
+                raise
+            params = self._signed_params(auth, api_path, extra)
+            return resilient_call(
+                self.client, api_path, api_name=api_name, method="GET", params=params, retry=self.retry
+            )
 
     # --- Shop ---
     def get_shop_info(self, auth: ShopAuthorizationContext) -> dict:
