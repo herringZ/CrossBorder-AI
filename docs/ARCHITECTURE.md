@@ -257,3 +257,17 @@ flowchart LR
 - MCP Server 接入与工具注册（T002，由 DSH Agent 主笔）。
 - Shopee 同步引擎与 OAuth（Platform Agent）：OAuth 安全层已落地于 `platform/crossborder_oauth/`（P1-006，见 §3.5）；HTTP 回调路由接线与同步引擎待后续。
 - Service 层业务实现（订单/商品同步、店铺管理）——阶段 0 不实现。
+
+---
+
+## 7. P2.8-01 身份生产化（增量架构）
+
+- **认证分层**（沿用既有，不重构）：`middleware/auth.py` 解析身份 → `Security/auth.py` 校验 JWT（iss/aud/typ/jti/epo/dev_ver）→
+  `security/deps.py::get_tenant_context` 每请求 SEC-1 实时成员校验 + 设备状态/版本校验 + `auth_epoch` 会话撤销校验。
+- **服务**：`services/auth_service.py`（注册/登录/刷新/登出/改密/密码重置/令牌签发）、
+  `services/organization_service.py`（组织 CRUD/成员/邀请）；路由 `api/auth.py`、`api/organizations.py`。
+- **会话撤销**：`users.auth_epoch` 递增即令含旧 `epo` 的访问令牌失效（多实例一致，读 DB）。
+- **设备轮换即时性**：访问令牌含 `dev_ver`；`validate_device_for_token` 逐请求比对 `devices.credential_version`，
+  轮换后在途 JWT 立即 401，不依赖 900s TTL。
+- **限流 fail-closed**：`auth_rate_limit` 支持 `AUTH_RATE_LIMIT_BACKEND=redis`，限流器故障即拒绝（503）。
+- **数据最小暴露**：组织/成员端点只返回 `org_ref`/`member_ref`/`user_ref`，不回内部主键/secret。

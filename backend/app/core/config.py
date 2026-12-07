@@ -129,6 +129,45 @@ class Settings(BaseSettings):
     identity_rate_limit_per_window: int = 30
     identity_rate_limit_window_seconds: int = 60
 
+    # --- P2.8-01 Web 身份生产化（注册/登录/组织/成员/设备）---
+    # Web 用户访问令牌受众（与 AUTH_JWT_AUDIENCE 允许列表需一致，见 accepted_audiences）。
+    web_token_aud: str = "web"
+    # Web 访问令牌有效期（秒）。
+    web_access_token_ttl_seconds: int = 900
+    # 刷新令牌有效期（秒，默认 14 天）；一次性、轮换、可撤销。
+    refresh_token_ttl_seconds: int = 1209600
+    # 邀请令牌有效期（秒，默认 24h）；一次性、仅存 Hash。
+    invite_ttl_seconds: int = 86400
+    # 邀请令牌兑换失败尝试上限（超限作废 + 审计）。
+    invite_max_attempts: int = 10
+    # 密码重置令牌有效期（秒，默认 15 分钟）；一次性、仅存 Hash。
+    password_reset_token_ttl_seconds: int = 900
+    # 密码最小长度。
+    password_min_length: int = 8
+    # 登录失败上限与锁定时长（达到上限后锁定至 locked_until）。
+    login_max_failed_attempts: int = 5
+    login_lockout_seconds: int = 900
+    # 登录/邀请/配对限流（窗口内允许最大请求数；<=0 关闭）。fail-closed：限流器故障即拒绝。
+    auth_rate_limit_per_window: int = 10
+    auth_rate_limit_window_seconds: int = 60
+    # 限流后端：memory（进程内，默认）| redis（与 infra Redis 对接，故障 fail-closed）。
+    auth_rate_limit_backend: str = "memory"
+    # 注册模式：invite（邀请制，默认）| open（开放注册并建个人组织）。
+    registration_mode: str = "invite"
+    # 非生产环境在密码重置请求响应中回传 reset_token（便于无邮件基础设施时端到端测试）。
+    # 生产环境必须为 false（默认 true 仅用于本地 dev/test；生产 .env 设为 false）。
+    password_reset_return_token: bool = True
+    # 邀请/刷新/重置令牌的 HMAC pepper；缺省回退 DEVICE_CREDENTIAL_PEPPER（启动期必填）。
+    auth_token_pepper: str | None = Field(default=None, repr=False)
+
+    @property
+    def accepted_audiences(self) -> list[str] | None:
+        """JWT 校验允许的受众集合（逗号分隔）；空表示不校验（向后兼容）。"""
+        raw = (self.auth_jwt_audience or "").strip()
+        if not raw:
+            return None
+        return [a.strip() for a in raw.split(",") if a.strip()]
+
     @property
     def broker_url(self) -> str:
         return self.celery_broker_url or self.redis_url

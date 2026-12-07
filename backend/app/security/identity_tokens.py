@@ -81,3 +81,41 @@ def user_ref_from_id(user_id: int) -> str:
 def new_jti() -> str:
     """生成 JWT 唯一 id（jti）。"""
     return secrets.token_urlsafe(16)
+
+
+def generate_invite_ref() -> str:
+    """生成不透明邀请对外引用，如 ``inv_XXXXXXXX``。"""
+    return _opaque("inv_", 9)
+
+
+def generate_member_ref() -> str:
+    """生成不透明成员对外引用，如 ``mem_XXXXXXXX``。"""
+    return _opaque("mem_", 9)
+
+
+def generate_opaque_token(nbytes: int = 32) -> str:
+    """生成高熵不透明令牌（邀请 / 刷新 / 重置），明文仅返回一次。"""
+    return secrets.token_urlsafe(nbytes)
+
+
+def token_display_prefix(token: str) -> str:
+    """返回令牌展示用末 4 位（不足以重建明文）。"""
+    return token[-4:] if len(token) >= 4 else token
+
+
+def auth_token_pepper() -> str:
+    """邀请 / 刷新 / 重置令牌 HMAC pepper（缺省回退 DEVICE_CREDENTIAL_PEPPER）。"""
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    pepper = settings.auth_token_pepper or settings.device_credential_pepper
+    if not pepper:
+        from app.security.identity_errors import IdentityConfigError
+
+        raise IdentityConfigError("令牌 HMAC pepper 未配置")
+    return str(pepper)
+
+
+def hash_auth_token(token: str) -> str:
+    """HMAC-SHA256(token, auth_token_pepper) -> hex（邀请 / 刷新 / 重置仅存 Hash）。"""
+    return hmac_sha256_hex(token, auth_token_pepper())

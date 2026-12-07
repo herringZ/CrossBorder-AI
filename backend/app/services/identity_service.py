@@ -121,12 +121,26 @@ def resolve_device_by_credential(session: Session, secret: str) -> Device:
     return device
 
 
-def validate_device_for_token(session: Session, device_id: int, user_id: int) -> Device:
-    """对携带 ``dev`` claim 的 token 逐请求校验设备 active/未过期/未锁定（即时撤销）。"""
+def validate_device_for_token(
+    session: Session,
+    device_id: int,
+    user_id: int,
+    credential_version: int | None = None,
+) -> Device:
+    """对携带 ``dev`` claim 的 token 逐请求校验设备 active/未过期/未锁定/版本（即时撤销）。
+
+    ``credential_version``（token 的 ``dev_ver`` claim）与设备当前 ``credential_version`` 比对：
+    设备轮换后旧的 ``credential_version`` 立即失配 → 在途 JWT 即时失效（读 DB，多实例一致），
+    不依赖 900s TTL。
+    """
     device = session.get(Device, int(device_id))
     if device is None or int(device.user_id) != int(user_id):
         raise DeviceRevoked("设备凭证已撤销或不存在")
     check_device_usable(device)
+    if credential_version is not None and int(credential_version) != int(
+        device.credential_version or 1
+    ):
+        raise DeviceRevoked("设备凭证已轮换，token 已失效")
     return device
 
 
@@ -289,7 +303,7 @@ class IdentityService:
         except Exception:  # noqa: BLE001
             pass
 
-    # ---- 限流 ----
+    # ---- 限流（fail-closed：限流器故障即拒绝，见 P2.8）----
     def _rate_limit(self, scope: str, identifier) -> None:  # noqa: ANN001
         limit = int(self.settings.identity_rate_limit_per_window)
         window = int(self.settings.identity_rate_limit_window_seconds)
@@ -299,8 +313,8 @@ class IdentityService:
         key = f"ratelimit:identity:{scope}:{identifier}"
         try:
             count = store.incr(key, max(1, window))
-        except Exception:  # noqa: BLE001 - 限流器故障 fail-open（安全底线由其它控制保证）
-            return
+        except Exception as exc:  # noqa: BLE001 - fail-closed：限流器不可用即拒绝
+            raise IdentityConfigError("限流服务不可用，已拒绝请求") from exc
         if count > limit:
             raise RateLimitedError("请求过于频繁，请稍后重试")
 
@@ -364,6 +378,8 @@ class IdentityService:
         role: str | None,
         device_id: int | None,
         aud: str,
+        auth_epoch: int | None = None,
+        device_version: int | None = None,
     ) -> str:
         secret = self.settings.auth_jwt_secret
         if not secret:
@@ -379,12 +395,18 @@ class IdentityService:
             "nbf": now,
             "exp": now + ttl,
         }
+        if self.settings.auth_jwt_issuer:
+            claims["iss"] = self.settings.auth_jwt_issuer
+        if auth_epoch is not None:
+            claims["epo"] = int(auth_epoch)
         if org_id is not None:
             claims["org"] = int(org_id)
         if role:
             claims["role"] = role
         if device_id is not None:
             claims["dev"] = int(device_id)
+        if device_version is not None:
+            claims["dev_ver"] = int(device_version)
         return encode_hs256(claims, secret)
 
     # ---- E1 生成配对码 ----
@@ -555,17 +577,19 @@ class IdentityService:
         active_org = org_brief(org, _value(member.role)) if (org is not None and member is not None) else None
         if org is not None and int(device.organization_id or 0) != int(org.id):
             device.organization_id = int(org.id)
+        user = self.session.get(User, int(device.user_id))
         token = self._sign_user_token(
             user_id=device.user_id,
             org_id=(int(org.id) if org is not None else None),
             role=(_value(member.role) if member is not None else None),
             device_id=device.id,
             aud=self.settings.mcp_user_token_aud,
+            auth_epoch=(int(getattr(user, "auth_epoch", 0) or 0) if user is not None else None),
+            device_version=int(device.credential_version or 1),
         )
         now = _now()
         device.last_used_at = now
         device.last_seen_at = now
-        user = self.session.get(User, int(device.user_id))
         orgs = [
             org_item(o, _value(m.role)) for m, o in self._active_memberships(device.user_id)
         ]
@@ -619,13 +643,22 @@ class IdentityService:
         if device is not None:
             device.organization_id = int(org.id)
             device.last_used_at = _now()
-        aud = self.settings.mcp_user_token_aud if subject.auth_mode == "device" else "web"
+        aud = (
+            self.settings.mcp_user_token_aud
+            if subject.auth_mode == "device"
+            else self.settings.web_token_aud
+        )
+        user = self.session.get(User, int(subject.user_id))
         token = self._sign_user_token(
             user_id=subject.user_id,
             org_id=int(org.id),
             role=role,
             device_id=(device.id if device is not None else None),
             aud=aud,
+            auth_epoch=(int(getattr(user, "auth_epoch", 0) or 0) if user is not None else None),
+            device_version=(
+                int(device.credential_version or 1) if device is not None else None
+            ),
         )
         self._audit_or_fail(
             "identity.org_switched",
@@ -662,6 +695,7 @@ class IdentityService:
                     "active_org": active_org,
                     "created_at": d.created_at.isoformat() if d.created_at else None,
                     "last_seen_at": d.last_seen_at.isoformat() if d.last_seen_at else None,
+                    "last_used_at": d.last_used_at.isoformat() if d.last_used_at else None,
                     "expires_at": d.expires_at.isoformat() if d.expires_at else None,
                 }
             )

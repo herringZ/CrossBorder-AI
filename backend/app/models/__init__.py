@@ -7,6 +7,11 @@ from __future__ import annotations
 from app.models.agent_task import AgentTask
 from app.models.approval import ApprovalRequest
 from app.models.audit import AuditLog
+from app.models.auth_credentials import (
+    AuthRefreshToken,
+    MembershipInvite,
+    PasswordResetToken,
+)
 from app.models.device import Device, DevicePairingCode
 from app.models.enums import (
     AccountStatus,
@@ -23,6 +28,7 @@ from app.models.enums import (
     LicenseStatus,
     MemberRole,
     MemberStatus,
+    MembershipInviteStatus,
     OAuthStateStatus,
     OrganizationStatus,
     PIIStatus,
@@ -65,10 +71,14 @@ __all__ = [
     "PiiDsrRequest",
     "Device",
     "DevicePairingCode",
+    "MembershipInvite",
+    "AuthRefreshToken",
+    "PasswordResetToken",
     # enums
     "DeviceStatus",
     "DevicePlatform",
     "PairingCodeStatus",
+    "MembershipInviteStatus",
     "OrganizationStatus",
     "MemberRole",
     "MemberStatus",

@@ -49,6 +49,10 @@ def resolve_identity_subject(
     user = db.get(User, int(identity.user_id))
     if user is None or not user.is_active:
         raise AuthenticationError("用户无效或已停用")
+    # 会话撤销（epoch）：密码修改/登出全部会话后，旧访问令牌即时失效。
+    epoch = getattr(identity, "epoch", None)
+    if epoch is not None and int(epoch) != int(getattr(user, "auth_epoch", 0) or 0):
+        raise AuthenticationError("token 已失效（会话已撤销）")
     return IdentitySubject(
         user_id=int(identity.user_id),
         auth_mode="user",

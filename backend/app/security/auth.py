@@ -13,6 +13,19 @@ from app.security.tenant import TenantContext
 
 _ORG_CLAIM_KEYS = ("org", "organization_id", "org_id")
 
+# 访问令牌允许的 typ（"user" 为 P2.7 设备换发 token 的既有类型；"access" 为 P2.8 Web 访问令牌）。
+_ACCESS_TYPES = frozenset({"user", "access"})
+_REFRESH_TYPE = "refresh"
+
+
+def _assert_access_token(claims: dict) -> None:
+    """拒绝把 refresh token 当作访问令牌使用（typ=refresh 一律拒绝）。"""
+    typ = claims.get("typ")
+    if typ == _REFRESH_TYPE:
+        raise AuthenticationError("refresh token 不能用于访问受保护资源")
+    if typ is not None and typ not in _ACCESS_TYPES:
+        raise AuthenticationError(f"不支持的 token 类型: {typ}")
+
 
 def _coerce_int(value, field: str) -> int:
     try:
@@ -56,10 +69,11 @@ def authenticate_bearer_token(token: str) -> TenantContext:
             algorithm=settings.auth_jwt_algorithm,
             leeway=settings.auth_leeway_seconds,
             issuer=settings.auth_jwt_issuer,
-            audience=settings.auth_jwt_audience,
+            audience=settings.accepted_audiences,
         )
     except JWTError as exc:
         raise AuthenticationError(str(exc)) from exc
+    _assert_access_token(claims)
     return tenant_context_from_claims(claims)
 
 
@@ -91,10 +105,12 @@ def decode_token_identity(token: str) -> TokenIdentity:
             algorithm=settings.auth_jwt_algorithm,
             leeway=settings.auth_leeway_seconds,
             issuer=settings.auth_jwt_issuer,
-            audience=settings.auth_jwt_audience,
+            audience=settings.accepted_audiences,
         )
     except JWTError as exc:
         raise AuthenticationError(str(exc)) from exc
+
+    _assert_access_token(claims)
 
     if claims.get("sub") is None:
         raise AuthenticationError("token 缺少 user_id(sub)")
@@ -109,9 +125,21 @@ def decode_token_identity(token: str) -> TokenIdentity:
     role = claims.get("role")
     device_value = claims.get("dev")
     device_id = _coerce_int(device_value, "dev") if device_value is not None else None
+    dev_ver_value = claims.get("dev_ver")
+    device_version = (
+        _coerce_int(dev_ver_value, "dev_ver") if dev_ver_value is not None else None
+    )
+    epo_value = claims.get("epo")
+    epoch = _coerce_int(epo_value, "epo") if epo_value is not None else None
+    jti = claims.get("jti")
+    typ = claims.get("typ")
     return TokenIdentity(
         user_id=user_id,
         org_id=org_id,
         role=role if isinstance(role, str) else None,
         device_id=device_id,
+        device_version=device_version,
+        jti=jti if isinstance(jti, str) else None,
+        epoch=epoch,
+        typ=typ if isinstance(typ, str) else None,
     )

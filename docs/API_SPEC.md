@@ -296,3 +296,33 @@ AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
 - 配对码原子消费（重放 409）、短 TTL（默认 300s，夹取 [60,600]）、per-client 失败限次（超限 429）。
 - 组织列表/切换仅返回用户**有效成员关系**；越权/跨租户/未认证一律拒绝。
 - **NOT VERIFIED**：真实 MySQL8 InnoDB 并发原子性、真实 Redis 限流、真实 TLS/反代、真实 DSH 桌面 GUI 配对端到端（本机以 SQLite + 进程内限流验证逻辑）。
+
+---
+
+## 13. P2.8-01 Web 身份生产化（新增）
+
+> 详见 [`P2.8_IDENTITY.md`](P2.8_IDENTITY.md)。以下为对外契约摘要（`/api/v1`）。
+
+### 13.1 认证 `/auth`
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/auth/register` | 邀请制注册：`{email,password,invite_token?,display_name?}` → 访问+刷新令牌 |
+| POST | `/auth/login` | `{email,password}` → 令牌；失败限次/锁定（429 account_locked） |
+| POST | `/auth/refresh` | `{refresh_token}` → 轮换；重放整族撤销（401 token_revoked） |
+| POST | `/auth/logout` | `{refresh_token?}` 撤销 |
+| GET | `/auth/me` | 当前用户 + 组织 + 活动组织 |
+| POST | `/auth/change-password` | `{current_password,new_password}` → 撤销全部会话 |
+| POST | `/auth/password-reset/request` | `{email}` → 202 统一响应（防枚举） |
+| POST | `/auth/password-reset/confirm` | `{reset_token,new_password}` |
+| POST | `/auth/accept-invite` | 已登录用户 `{invite_token}` |
+
+### 13.2 组织/成员/邀请 `/orgs`
+`POST /orgs`、`GET /orgs`、`GET|PATCH|DELETE /orgs/{org_ref}`、
+`GET /orgs/{org_ref}/members`、`PATCH|DELETE /orgs/{org_ref}/members/{member_ref}`、
+`POST|GET /orgs/{org_ref}/invites`、`DELETE /orgs/{org_ref}/invites/{invite_ref}`。
+组织切换沿用 `POST /identity/orgs/{org_ref}/switch`。
+
+### 13.3 访问令牌 claims
+`sub`(user_id) · `typ=access`(Web)/`user`(MCP，向后兼容) · `aud=web|mcp-backend` · `iss` · `jti` ·
+`epo`(auth_epoch，撤销) · `org`/`role`(仅提示) · `dev`/`dev_ver`(设备与版本) · `iat/nbf/exp`。
+**refresh token（`typ=refresh`）不可用于访问**。配置 `AUTH_JWT_ISSUER/AUTH_JWT_AUDIENCE` 后强校验；错误 aud/iss 401。

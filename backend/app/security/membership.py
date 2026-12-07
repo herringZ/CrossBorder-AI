@@ -30,12 +30,19 @@ class TokenIdentity:
     """从 JWT 解析出的身份（仅 user_id 可信；org/role 为提示）。
 
     ``device_id``（``dev`` claim）仅存在于 MCP 换发的用户 JWT；后端对其逐请求校验设备状态。
+    ``device_version``（``dev_ver`` claim）与设备当前 ``credential_version`` 比对，实现轮换后
+    在途 JWT 即时失效（多实例一致，读 DB）。
+    ``jti`` / ``epoch`` 用于访问令牌撤销追踪（``epoch`` 与 user.auth_epoch 比对）。
     """
 
     user_id: int
     org_id: int | None = None
     role: str | None = None
     device_id: int | None = None
+    device_version: int | None = None
+    jti: str | None = None
+    epoch: int | None = None
+    typ: str | None = None
 
 
 class OrganizationNotFoundError(Exception):

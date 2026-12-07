@@ -297,3 +297,17 @@
 - **P2.6-004 能力三层模型（L3，commit fffd254）**：① 平台支持能力＝`CapabilityRegistry` 元数据；② 店铺已授权能力＝`ShopAuthorizationContext.granted_capabilities`（**参与授权**，与注册表结果取交集，fail-closed）；③ 操作级审批＝`pii_approved`（仅 `require_pii`）。未授予/未验证/已禁用能力一律拒绝执行；Local 支持不推断 Cross Border 支持（元数据驱动，无代码分支）。
 - **真实 MySQL8/Redis/Celery = NOT VERIFIED**（本机无 Docker）；Python 3.12 本机不可用，以 Python 3.13.16 复跑（见验收报告）。
 
+
+---
+
+## 附录：P2.8-01 身份侧安全（2026-12-08）
+
+- **密码**：scrypt 加盐哈希（N=2^14,r=8,p=1,dklen=64），常量时间比较；最小长度可配（默认 8）；永不回显明文。
+- **令牌只存 Hash**：邀请/刷新/重置令牌仅存 `HMAC-SHA256(value, AUTH_TOKEN_PEPPER)`（缺省回退 `DEVICE_CREDENTIAL_PEPPER`），明文仅创建时返回一次。
+- **刷新轮换/重放**：刷新令牌一次性并轮换；检测到旧令牌重用即撤销整族（`family_id`），fail-closed。
+- **会话撤销**：`auth_epoch`（改密/重置递增）使旧访问令牌即时失效；设备轮换经 `dev_ver` 使在途 JWT 即时失效（读 DB，多实例一致）。
+- **登录失败限制**：连续失败达上限锁定 `locked_until`（DB，多实例一致）；错误信息统一，防账号枚举。
+- **限流 fail-closed**：登录/邀请/配对/刷新/重置走 `auth_rate_limit`；Redis 后端故障即 503 拒绝（`rate_limit_unavailable`），不 fail-open。
+- **越级保护**：不能分配 ≥ 自身角色（owner 可任命 admin）；不能修改/移除同级或更高；不能移除最后一个 owner。
+- **审计 fail-closed**：注册/邀请/接受/改密/重置/撤销/轮换等授予性动作审计失败 → 回滚 → 503 `audit_failed`。
+- **NOT VERIFIED**：真实 Redis 限流/锁定、真实 MySQL8 迁移、真实邮件投递、真实 TLS/浏览器端到端。

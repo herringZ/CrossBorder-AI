@@ -8,6 +8,7 @@ from sqlalchemy import BigInteger, DateTime, ForeignKey, String, UniqueConstrain
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.db.types import BigIntPK
 from app.models.enums import (
     MemberRole,
     MemberStatus,
@@ -27,7 +28,7 @@ class Organization(AuditMixin, Base):
 
     __tablename__ = "organizations"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(120), nullable=False, unique=True, index=True)
     status: Mapped[OrganizationStatus] = mapped_column(
@@ -61,7 +62,11 @@ class OrganizationMember(TenantMixin, AuditMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    # 不透明对外成员标识（不暴露内部主键）；创建时生成，历史行为空。
+    member_ref: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
     user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )

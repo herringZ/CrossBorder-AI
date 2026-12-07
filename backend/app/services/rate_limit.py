@@ -98,3 +98,54 @@ def check_rate_limit(
         return
     if count > limit:
         raise RateLimitedError("请求过于频繁，请稍后重试")
+
+
+# --------------------------------------------------------------------------- #
+# P2.8-01 Web 身份：登录/邀请/配对限流（fail-closed）
+# --------------------------------------------------------------------------- #
+def get_auth_rate_limit_store() -> RateLimitStore:
+    """身份类限流存储：Redis（配置时）或进程内；Redis 故障由调用方 fail-closed。
+
+    注意：memory 后端复用 ``get_rate_limit_store()`` 管理的单例，
+    从而 ``reset_rate_limit_store_for_tests`` 能在测试间重置计数。
+    """
+    settings = get_settings()
+    backend = (settings.auth_rate_limit_backend or "memory").strip().lower()
+    if backend == "redis":
+        from app.redis_client import get_redis
+
+        return RedisRateLimitStore(get_redis())
+    return get_rate_limit_store()
+
+
+def auth_rate_limit(
+    scope: str,
+    identifier,  # noqa: ANN001
+    *,
+    limit: int | None = None,
+    window: int | None = None,
+) -> None:
+    """身份类限流（fail-closed）：超限抛 RateLimitedError(429)；限流器故障即拒绝(503)。
+
+    与 infra Redis 对接：``AUTH_RATE_LIMIT_BACKEND=redis`` 时使用 Redis INCR+EXPIRE；
+    连接/命令异常时**拒绝请求**（fail-closed），而不是放行。
+    """
+    settings = get_settings()
+    limit = int(settings.auth_rate_limit_per_window) if limit is None else int(limit)
+    window = int(settings.auth_rate_limit_window_seconds) if window is None else int(window)
+    if limit <= 0:  # 关闭限流（显式配置）
+        return
+    store = get_auth_rate_limit_store()
+    key = f"ratelimit:auth:{scope}:{identifier}"
+    try:
+        count = store.incr(key, max(1, window))
+    except Exception as exc:  # noqa: BLE001 - fail-closed：限流器不可用即拒绝
+        from app.security.identity_errors import IdentityError
+
+        raise IdentityError(
+            "限流服务不可用，已拒绝请求",
+            code="rate_limit_unavailable",
+            status_code=503,
+        ) from exc
+    if count > limit:
+        raise RateLimitedError("请求过于频繁，请稍后重试")

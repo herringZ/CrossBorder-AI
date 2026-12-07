@@ -197,3 +197,15 @@ class PairingCodeStatus(str, enum.Enum):
     CONSUMED = "consumed"
     EXPIRED = "expired"
     REVOKED = "revoked"
+
+
+# --- P2.8-01 Web 身份生产化：组织成员邀请 ---
+
+
+class MembershipInviteStatus(str, enum.Enum):
+    """组织成员邀请令牌状态机（一次性、短时、仅存 Hash）。"""
+
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REVOKED = "revoked"
+    EXPIRED = "expired"

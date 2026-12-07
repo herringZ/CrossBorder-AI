@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.approvals import router as approvals_router
+from app.api.auth import router as auth_router
 from app.api.authz import router as authz_router
 from app.api.exception_handlers import register_exception_handlers
 from app.api.health import router as health_router
@@ -16,6 +17,7 @@ from app.api.identity import router as identity_router
 from app.api.inventory import router as inventory_router
 from app.api.oauth import router as oauth_router
 from app.api.orders import router as orders_router
+from app.api.organizations import router as organizations_router
 from app.api.pii import router as pii_router
 from app.api.products import router as products_router
 from app.api.store_lifecycle import router as store_lifecycle_router
@@ -53,6 +55,8 @@ app.add_middleware(AuthMiddleware)
 
 app.include_router(health_router)
 app.include_router(authz_router)
+app.include_router(auth_router)
+app.include_router(organizations_router)
 app.include_router(identity_router)
 app.include_router(stores_router)
 app.include_router(store_lifecycle_router)

@@ -307,3 +307,16 @@ alembic -c alembic.ini check            # 校验模型与迁移是否一致
 - **规划（设计未落地）**：`stores.shop_type`（Local / Cross Border）字段与 capabilities 设计，见 [`SHOPEE_TW_DATA_MODEL.md`](SHOPEE_TW_DATA_MODEL.md)（Alembic 草案，未应用）。
 - PII 导出/删除受控 API（SEC-P2）已实现（P2.6-003），表结构见 `pii_dsr_requests`。
 - 数据保留/归档、软删除策略、分区与索引优化按真实数据量再评估。
+
+---
+
+## 9. 迁移 0010_web_identity（P2.8-01）
+
+- `users` 新增：`failed_login_count`(INT,0) / `locked_until`(DATETIME?) / `password_changed_at`(DATETIME?) / `auth_epoch`(INT,0)。
+- `organization_members` 新增：`member_ref`(VARCHAR(64) UK nullable，不透明成员对外标识)。
+- 新表：
+  - `membership_invites`（组织级）：`email`、`role`、`token_hash` UK(仅存 HMAC)、`status∈{pending,accepted,revoked,expired}`、
+    `attempts/max_attempts`、`expires_at`、`accepted_*`。
+  - `auth_refresh_tokens`：`user_id`、`token_hash` UK、`family_id`、`jti`、`expires_at`、`revoked_at`、`replaced_by_jti`（轮换+重放撤销）。
+  - `password_reset_tokens`：`user_id`、`token_hash` UK、`expires_at`、`used_at`（一次性、短时）。
+- 迁移实测：`upgrade head` / `downgrade 0009_identity_devices` 通过（SQLite 替身；真实 MySQL8 **NOT VERIFIED**）。

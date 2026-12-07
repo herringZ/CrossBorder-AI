@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from app.security.errors import AuthenticationError
@@ -69,7 +70,7 @@ def decode_hs256(
     algorithm: str = SUPPORTED_ALGORITHM,
     leeway: int = 30,
     issuer: str | None = None,
-    audience: str | None = None,
+    audience: "str | Iterable[str] | None" = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """校验并解码 HS256 JWT，返回 claims。失败抛 JWTError。"""
@@ -115,9 +116,13 @@ def decode_hs256(
     if issuer is not None and claims.get("iss") != issuer:
         raise JWTError("JWT issuer 不匹配")
     if audience is not None:
-        aud = claims.get("aud")
-        aud_list = aud if isinstance(aud, list) else [aud]
-        if audience not in aud_list:
-            raise JWTError("JWT audience 不匹配")
+        # audience 支持单值或允许列表（逗号分隔的 AUTH_JWT_AUDIENCE 解析而来）。
+        accepted = [audience] if isinstance(audience, str) else list(audience)
+        accepted = [a for a in accepted if a]
+        if accepted:
+            aud = claims.get("aud")
+            aud_list = aud if isinstance(aud, list) else [aud]
+            if not any(a in aud_list for a in accepted):
+                raise JWTError("JWT audience 不匹配")
 
     return claims
