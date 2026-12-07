@@ -390,3 +390,53 @@
 - **真实 Shopee Open Platform / 数据 API / 限流 QPS / 错误码明细**：Mock 客户端执行，**NOT VERIFIED**。
 - **真实 MySQL8 / Redis / Celery / Python 3.12**：本机无 Docker、仅 Python 3.13.16 -> **NOT VERIFIED**。
 - **未脱敏订单 PII 与访问审计**：BIZ 只读 API 一律默认脱敏、不写读审计；受控明文需走 P2.6-003 审批流（本批不接入）。
+
+---
+
+## 13. QA 全量测试矩阵 + 回归（P2.6-005 / BIZ / 006，QA-OWNED，已真实运行）
+
+> 任务：t5「QA：全量测试矩阵 + 回归（P2.6-005/BIZ/006）」。QA 侧**独立**编写测试（不复用实现方用例、不删除任何既有用例），
+> 只改 `qa/**` 与本文档。内存 SQLite + `MockShopeeClient` + 本地 Fake 业务 API（无真实网络/中间件）。
+> 新增文件（QA 独立用例）：
+> - `qa/test_p2_6_biz_read_api_qa.py` —— 商品/订单/库存**只读 REST API** 独立安全矩阵（**43 项**）。
+> - `qa/test_p2_6_005_deletion_txn_qa.py` —— OBS-1 删除流程事务一致性**独立回归锁**（**8 项**）。
+> - `qa/test_p2_6_mcp_readonly_qa.py` —— MCP 只读工具**静态/AST 安全断言**（backend venv，**10 项**）。
+> - `qa/verify_p2_6_mcp_readonly.py` —— MCP 只读工具**功能独立验证**（mcp venv，**19/19 checks**）。
+
+### 13.1 覆盖矩阵（任务要求维度 → 独立断言，逐项真实运行）
+
+| 要求维度 | 关键独立用例 | 状态 |
+|---|---|---|
+| **租户隔离** | `test_stores_list_tenant_scoped`（stores 列表仅本 org）、`test_cross_tenant_get_store_403`、跨租户 products/orders/inventory 均 403 | ✅ |
+| **越权（改 store_id/商品/订单/SKU）** | `test_store_not_found_404`、`test_product_not_found_404`、`test_order_not_found_404`、`test_sku_not_found_404`、`test_product_id_cannot_be_redirected_across_store`、`test_cross_tenant_*_403`（改 URL store_id 到他人店 → 403，不串店/不泄露存在性） | ✅ |
+| **脱敏** | `test_order_detail_pii_masked_no_plaintext`（姓名/电话/地址占位符 `***MASKED***`，响应体无明文）、`test_orders_list_has_no_pii_fields`（列表仅 order_sn/status） | ✅ |
+| **Secret 不泄露** | BIZ `test_no_secret_leak_in_responses`（无 partner_key/access_token/MOCK secret）；MCP `get_order` 无明文 PII、`verify_biz_live`「no access_token/secret leaked」 | ✅ |
+| **能力门控（未授予/未验证/禁用）** | `test_capability_scope_not_granted_order_403`（未授予）、`test_capability_unverified_inventory_403`（UNVERIFIED）、`test_capability_disabled_order_403`（DISABLED）——均 fail-closed 403 `capability_not_supported` | ✅ |
+| **限流 / 超时** | BIZ `test_upstream_rate_limit_429`（上游限流→429 rate_limited）、`test_upstream_timeout_503`（上游超时→503 upstream_unavailable）；MCP `upstream_timeout(504)`、`429 -> rate_limited`、`500 -> 不伪造成功` | ✅ |
+| **MCP 只读可用 + 无任意写/execute 入口** | 功能：`qa/verify_p2_6_mcp_readonly.py` 6 工具可用 + 错误/超时/脱敏/追踪/无 org/缺凭证 fail-closed（19/19）；静态：`test_tool_specs_exactly_six_readonly`、`test_biz_client_uses_only_get`（仅 GET）、`test_biz_tools_no_generic_execute_or_db`（无 execute/sql/subprocess/DB 直连）、`test_no_org_not_trusting_client_side`、`test_app_registers_only_system_ping_tool`、`test_biz_tool_functions_exist_and_no_org_param`（工具 schema 无 org） | ✅ |
+| **错误处理** | BIZ `test_products_require_auth_401`、`test_products_page_size_over/below_422`、`test_orders_time_window_over_15_days_422`、`test_orders_invalid_time_range_field_422`、`test_store_not_authorized_409`、`test_credential_revoked_401`；MCP `403/404/429/500/超时` 映射 | ✅ |
+| **P2.6-005 OBS-1 事务一致性** | `test_obs1_a_partial_flush_rolled_back`（部分删除必回滚）、`test_obs1_b_started_committed_independently`（started 独立提交不丢失、started<failed）、`test_obs1_c_failure_result_consistency`（error 类型/无 PII/completed_at 空）、`test_obs1_d_success_n1_order`（started<executed、PURGED）、`test_obs1_e_executed_audit_failure_rollback`（503 fail-closed 回滚）、`test_obs1_f_cross_tenant_rejected`、`test_obs1_g_without_approval_no_delete`、`test_obs1_h_repeat_confirm_idempotent`（仅一次 executed） | ✅ |
+| **禁止 Phase 3 写能力** | `test_write_methods_absent_405[post/put/delete/patch × products/orders/inventory]`（12 组 405）；MCP 注册表无 write/delete/execute 工具 | ✅ |
+
+### 13.2 真实运行结果（复跑证据，命令 + 输出）
+
+| 命令 | 结果 |
+|---|---|
+| `cd backend ; .\.venv\Scripts\python.exe -m pytest` | **215 passed, 3 skipped**（无回归；3 skip 为需真实中间件的集成用例） |
+| `backend\.venv\Scripts\python.exe -m pytest qa -q` | **296 passed, 2 skipped**（既有 235 + 新增 43+8+10；未删除任何用例） |
+| `... -m pytest qa/test_p2_6_biz_read_api_qa.py -v` | **43 passed** |
+| `... -m pytest qa/test_p2_6_005_deletion_txn_qa.py -v` | **8 passed** |
+| `... -m pytest qa/test_p2_6_mcp_readonly_qa.py -v` | **10 passed** |
+| `mcp\.venv\Scripts\python.exe qa\verify_p2_6_mcp_readonly.py`（QA 独立功能验证） | **19/19 checks passed**（6 工具可用 + 错误/超时/脱敏/追踪/无 org/缺凭证 fail-closed/无写工具） |
+| `cd mcp ; PYTHONPATH=.\ ; .\.venv\Scripts\python.exe tests\verify_biz_tools.py` | **19/19 checks passed**（既有） |
+| `cd mcp ; PYTHONPATH=.\ ; .\.venv\Scripts\python.exe tests\verify_biz_live.py` | **16/16 checks passed**（真实多进程 MCP→真实 REST→Service→Mock Adapter；真实后端 + 真实 MCP server） |
+
+> 运行环境：Python **3.13.16**（backend venv / mcp venv）；pytest 8.3.4。**本机无 Python 3.11/3.12、无 Docker/MySQL8/Redis**。
+
+### 13.3 NOT VERIFIED（如实标注，不计通过）
+
+- **真实 Shopee Open Platform / 真实数据 API / 限流 QPS / 错误码明细**：全部经 `MockShopeeClient`（内存替身）执行，响应带 `mock:true`，**Mock 通过 ≠ 真实联调通过 → NOT VERIFIED**。
+- **真实 MySQL8（真实事务/回滚/GRANT）/ Redis / Celery / Beat**：本机无 Docker/MySQL/Redis，OBS-1 事务一致性仅在内存 SQLite 验证，**真实 MySQL8 行级事务回滚语义 = NOT VERIFIED**。
+- **真实 Python 3.12**：本机仅 Python 3.13.16，3.12 运行时 **NOT VERIFIED**；3.11 不可用（mcp/.venv 用 3.13 重建）。
+- **MCP 真实 DSH 主机内联调用 / 真实 Agent→MCP 全链路**：`verify_biz_live` 为 MCP SDK 客户端 + 真实 MCP server + 真实后端（进程内网络），**真实 DSH 运行时宿主联调 = NOT VERIFIED**。
+- **未脱敏订单 PII 与 BIZ 读审计**：BIZ 只读 API 一律默认脱敏、不写读审计，受控明文需走 P2.6-003 审批流（本批不接入），**NOT VERIFIED**。
