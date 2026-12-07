@@ -473,7 +473,7 @@ class PiiDsrService:
             req.result = {"error": type(exc).__name__, "at": datetime.utcnow().isoformat()}
             try:
                 self.audit.record(
-                    "pii.export_executed" if req.action == DsrAction.EXPORT else "pii.delete_executed",
+                    "pii.export_failed" if req.action == DsrAction.EXPORT else "pii.delete_failed",
                     organization_id=self.context.organization_id,
                     actor_user_id=self.context.user_id,
                     object_type="pii_dsr_request",
@@ -580,18 +580,27 @@ class PiiDsrService:
 
     # ---------- 执行：删除 ----------
     def _execute_delete(self, req: PiiDsrRequest) -> dict:
-        # 成功审计先于 PII 删除（fail-closed）
-        executed_action = "pii.delete_executed"
+        # N1：明确区分「删除开始 / 删除成功 / 删除失败」审计事件；
+        #   delete_executed(completed) 必须在**实际删除成功之后**记录，绝不在删除前写「已完成」。
+        # 1) delete_started：先审计（fail-closed）——审计失败则不执行删除。
         self._audit_or_fail(
-            executed_action,
+            "pii.delete_started",
+            object_id=req.id,
+            detail={"store_id": req.store_id, "external_order_id": req.external_order_id},
+        )
+        # 2) 实际删除（复用 PiiService.delete_subject_pii；不绕过加密与保留策略）。
+        #    失败/目标不存在 -> 抛异常，由 confirm 失败分支记 pii.delete_failed（此处不写 executed）。
+        deleted = self.pii.delete_subject_pii(req.store_id, req.external_order_id)
+        if not deleted:
+            raise DsrNotFound("目标订单 PII 不存在")
+        # 3) 删除成功后再记录 delete_executed(completed)（fail-closed）：
+        #    若此审计失败 -> AuditFailedError -> confirm 回滚（撤销删除）并 503，不返回成功。
+        self._audit_or_fail(
+            "pii.delete_executed",
             object_id=req.id,
             detail={"status": "completed", "count": 1, "store_id": req.store_id,
                     "external_order_id": req.external_order_id},
         )
-        # 复用 PiiService.delete_subject_pii（清除加密 PII 字段并置 PURGED）
-        deleted = self.pii.delete_subject_pii(req.store_id, req.external_order_id)
-        if not deleted:
-            raise DsrNotFound("目标订单 PII 不存在")
         return {
             "count": 1,
             "status": "purged",

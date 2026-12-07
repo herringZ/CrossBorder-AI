@@ -778,3 +778,82 @@ def test_sp2_f6_rate_limit_429_per_org_user(client, monkeypatch):
     # 不误伤其他用户（不同 key）
     other = _create_export(client, user=USER_ADMIN, role="admin", idem="rl-other")
     assert other.status_code == 201, other.text
+
+
+# --------------------------------------------------------------------------- #
+# 加固 N1：删除审计顺序（started/executed/failed 区分）+ 审计失败不返成功 + 重复/终态
+# --------------------------------------------------------------------------- #
+def test_sp2_n1_delete_audit_started_then_executed(client, engine):
+    r = _create_delete(client, idem="n1-ok")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    _approve(client, body["approval_id"], _hdr(ORG_A, USER_ADMIN, "admin"))
+    c = _confirm(client, "delete", body["id"], body["confirm_token"], _hdr(ORG_A, USER_OWNER, "owner"))
+    assert c.status_code == 200 and c.json()["status"] == "completed"
+    with Session(engine) as s:
+        acts = [a.action for a in s.execute(select(AuditLog)).scalars()]
+        assert "pii.delete_started" in acts and "pii.delete_executed" in acts
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status == PIIStatus.PURGED
+
+
+def test_sp2_n1_delete_failure_no_executed(client, engine, monkeypatch):
+    from app.services.pii_service import PiiService
+
+    r = _create_delete(client, idem="n1-fail")
+    body = r.json()
+    _approve(client, body["approval_id"], _hdr(ORG_A, USER_ADMIN, "admin"))
+
+    def _boom(self, *a, **k):
+        raise RuntimeError("delete down")
+
+    monkeypatch.setattr(PiiService, "delete_subject_pii", _boom)
+    c = _confirm(client, "delete", body["id"], body["confirm_token"], _hdr(ORG_A, USER_OWNER, "owner"))
+    assert c.status_code == 400, c.text
+    with Session(engine) as s:
+        acts = [a.action for a in s.execute(select(AuditLog)).scalars()]
+        assert "pii.delete_started" in acts and "pii.delete_failed" in acts
+        assert "pii.delete_executed" not in acts
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status != PIIStatus.PURGED
+        assert s.get(PiiDsrRequest, body["id"]).status.value == "failed"
+
+
+def test_sp2_n1_delete_success_audit_failure_failclosed(client, engine, monkeypatch):
+    r = _create_delete(client, idem="n1-auditfail")
+    body = r.json()
+    _approve(client, body["approval_id"], _hdr(ORG_A, USER_ADMIN, "admin"))
+
+    orig = AuditService.record
+
+    def _sel(self, action, *a, **k):
+        if action == "pii.delete_executed":
+            raise RuntimeError("audit down")
+        return orig(self, action, *a, **k)
+
+    monkeypatch.setattr(AuditService, "record", _sel)
+    c = _confirm(client, "delete", body["id"], body["confirm_token"], _hdr(ORG_A, USER_OWNER, "owner"))
+    assert c.status_code == 503 and c.json()["code"] == "audit_failed"
+    with Session(engine) as s:
+        row = s.execute(select(OrderBuyerPII).where(
+            OrderBuyerPII.external_order_id == ORDER_ID)).scalar_one()
+        assert row.status != PIIStatus.PURGED and row.buyer_name is not None
+        assert s.get(PiiDsrRequest, body["id"]).status.value != "completed"
+
+
+def test_sp2_n1_delete_repeat_and_terminal_immutable(client, engine):
+    r = _create_delete(client, idem="n1-rep")
+    body = r.json()
+    _approve(client, body["approval_id"], _hdr(ORG_A, USER_ADMIN, "admin"))
+    c1 = _confirm(client, "delete", body["id"], body["confirm_token"], _hdr(ORG_A, USER_OWNER, "owner"))
+    assert c1.status_code == 200 and c1.json()["status"] == "completed"
+    c2 = _confirm(client, "delete", body["id"], body["confirm_token"], _hdr(ORG_A, USER_OWNER, "owner"))
+    assert c2.status_code == 200 and c2.json()["status"] == "completed"
+    with Session(engine) as s:
+        req = s.get(PiiDsrRequest, body["id"])
+        req.status = req.status.__class__.FAILED
+        s.commit()
+    c3 = _confirm(client, "delete", body["id"], body["confirm_token"], _hdr(ORG_A, USER_OWNER, "owner"))
+    assert c3.status_code == 409, c3.text
