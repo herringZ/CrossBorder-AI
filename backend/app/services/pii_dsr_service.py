@@ -26,6 +26,7 @@ import secrets
 import tempfile
 from datetime import datetime, timedelta
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -456,6 +457,27 @@ class PiiDsrService:
         if req.expires_at is not None and datetime.utcnow() > req.expires_at:
             raise DsrTokenInvalid("确认令牌已过期")
 
+    # ---------- L4 并发安全：原子认领 ----------
+    def _claim_for_execution(self, req_id: int) -> bool:
+        """L4（P2.7-003）：原子地把 approved 条件更新为 executing（行锁/条件更新）。
+
+        消除「删除确认并发窗口」：两个并发 confirm 只有一个能成功从 approved 原子迁移到
+        executing（``UPDATE ... WHERE id=? AND org=? AND status='approved'``；MySQL InnoDB
+        取行锁，SQLite 写串行化），另一个 rowcount==0 即**不再执行任何 PII 操作**。
+        幂等/终态/审计由状态机与调用方按最新权威状态处理。返回是否认领成功。
+        """
+        result = self.session.execute(
+            update(PiiDsrRequest)
+            .where(
+                PiiDsrRequest.id == req_id,
+                PiiDsrRequest.organization_id == self.context.organization_id,
+                PiiDsrRequest.status == DsrStatus.APPROVED,
+            )
+            .values(status=DsrStatus.EXECUTING)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
     def confirm(self, dsr_id: int, *, confirm_token: str | None) -> tuple[PiiDsrRequest, str | None]:
         """审批通过后二次确认并执行导出/删除。返回 (请求, download_token 明文=仅导出)。"""
         self._ensure_role()
@@ -487,19 +509,37 @@ class PiiDsrService:
             req.decided_at = req.decided_at or datetime.utcnow()
             self.session.flush()
 
+        # 保留执行前的稳定标识（rollback 可能使 ORM 实例过期）。
+        is_export = req.action == DsrAction.EXPORT
+        req_id = req.id
+
+        # L4 并发安全：原子认领 approved -> executing（行锁/条件更新）。
+        # 两个并发 confirm 只有一个能把 approved 原子改为 executing；失败者**不再执行任何 PII 操作**，
+        # 按最新权威状态返回幂等结果（已完成）或 409（执行中/终态）。
+        if not self._claim_for_execution(req_id):
+            fresh = self.session.get(PiiDsrRequest, req_id)
+            if fresh is not None:
+                self.session.refresh(fresh)
+                if fresh.status == DsrStatus.COMPLETED:
+                    return fresh, None
+                if fresh.status in _TERMINAL:
+                    raise DsrConflict(
+                        f"请求已处于终态 {_value(fresh.status)}，不可再执行"
+                    )
+                raise DsrConflict("请求正在执行中，请稍后查询")
+            raise DsrConflict("请求状态已变更，请稍后查询")
+        # 认领成功：内存对象同步为 executing（后续执行器仍按各自事务边界推进）。
+        self.session.refresh(req)
+
         # 确认审计（先审计成功，再执行 PII 操作；fail-closed）
         confirmed_action = (
             "pii.export_confirmed" if req.action == DsrAction.EXPORT else "pii.delete_confirmed"
         )
         self._audit_or_fail(
             confirmed_action,
-            object_id=req.id,
+            object_id=req_id,
             detail={"approval_id": req.approval_id, "store_id": req.store_id},
         )
-
-        # 保留执行前的稳定标识（rollback 可能使 ORM 实例过期）。
-        is_export = req.action == DsrAction.EXPORT
-        req_id = req.id
 
         download_token: str | None = None
         try:

@@ -34,9 +34,11 @@ from app.adapters.platforms.shopee.adapters import (
 from app.adapters.platforms.shopee.auth import ShopeeCredentialProvider, make_access_token_ref
 from app.adapters.platforms.shopee.client import ShopeeClient
 from app.adapters.platforms.shopee.models import (
+    Capability,
     ShopAuthorizationContext,
     ShopIdentity,
     ShopType as AdapterShopType,
+    VerificationStatus,
 )
 from app.adapters.platforms.shopee.registry import CapabilityRegistry
 from app.models.enums import (
@@ -52,10 +54,15 @@ from app.security.tenant import TenantContext
 from app.services.platform_app_credentials import PlatformAppCredentialService
 from app.services.platform_credential_service import PlatformCredentialService
 
-#: 店铺授权权限快照来源：优先 ``PlatformCredential.scopes``（管理端在授权时写入），
-#: 缺失时回退到平台级环境变量（Shopee Console 已获批的 App API 权限）。
-#: 二者都为空 -> 空权限集 -> 所有读能力 fail-closed（安全默认）。
-ENV_APP_PERMISSIONS = "SHOPEE_GRANTED_APP_PERMISSIONS"
+#: 店铺授权权限快照来源：**唯一**来自 ``PlatformCredential.scopes``（授权时写入的可信快照）。
+#: L1（P2.7-003）：**禁止**在 scopes 为空时回退全局 env 权限——该回退会把「未授权/无 scope 的店铺」
+#: 放大成「全平台权限」。scopes 为空 => 空权限集 => 所有能力 fail-closed（安全默认）。
+#:
+#: 保留 ENV_APP_PERMISSIONS 常量仅为兼容旧导入/文档引用；**其值不再参与任何能力判定**。
+ENV_APP_PERMISSIONS = "SHOPEE_GRANTED_APP_PERMISSIONS"  # deprecated：仅兼容导入，不参与判定
+
+#: 系统级能力总开关（"系统启用"维度）。默认启用；显式设为 0/false/no/off 时全部能力 fail-closed。
+ENV_SYSTEM_CAPABILITIES_ENABLED = "SHOPEE_CAPABILITIES_ENABLED"
 
 #: 允许业务读取的店铺授权状态（其余状态一律拒绝，fail-closed）。
 _READABLE_STORE_STATUSES = frozenset(
@@ -126,6 +133,54 @@ def _to_adapter_shop_type(value) -> AdapterShopType:
 
 def _enum_value(value) -> str:
     return value.value if hasattr(value, "value") else str(value)
+
+
+def _system_capabilities_enabled() -> bool:
+    """系统级能力总开关（"系统启用"维度）：未设置=启用；显式 false/0/no/off=停用（fail-closed）。"""
+    raw = os.environ.get(ENV_SYSTEM_CAPABILITIES_ENABLED)
+    if raw is None:
+        return True
+    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def compute_effective_capabilities(
+    registry: CapabilityRegistry,
+    shop_type: AdapterShopType,
+    region: str,
+    shop_snapshot: frozenset[str],
+    *,
+    store_authorized: bool = True,
+    system_enabled: bool = True,
+) -> frozenset[Capability]:
+    """L1/P2.7-003：能力 = 平台支持 ∩ 店铺快照 ∩ 组织授权 ∩ 系统启用（四集合求交，纯函数）。
+
+    任一维度缺失/不可验证 -> 该能力不在结果集（fail-closed）：
+    - **平台支持**：能力元数据支持该 shop_type/region，且 verification 非 UNVERIFIED/DISABLED；
+    - **店铺快照**：``required_scopes ⊆ shop_snapshot``；shop_snapshot 仅来自 credential.scopes，
+      为空 => 空集，**绝不回退 env**；
+    - **组织授权**：店铺在当前组织下已授权（store_authorized；由 resolve_biz_access 店铺授权状态保证）；
+    - **系统启用**：能力元数据 ``enabled=True`` 且未被系统总开关停用。
+    """
+    platform_supported = {
+        cap
+        for cap, meta in registry.matrix.items()
+        if meta.supports_shop_type(shop_type)
+        and meta.supports_region(region)
+        and meta.verification_status
+        not in (VerificationStatus.DISABLED, VerificationStatus.UNVERIFIED)
+    }
+    shop_granted = {
+        cap
+        for cap, meta in registry.matrix.items()
+        if meta.required_scopes.issubset(shop_snapshot)
+    }
+    org_authorized = platform_supported if store_authorized else frozenset()
+    system_set = (
+        {cap for cap, meta in registry.matrix.items() if meta.enabled}
+        if system_enabled
+        else frozenset()
+    )
+    return frozenset(platform_supported & shop_granted & org_authorized & system_set)
 
 
 def resolve_biz_access(
@@ -204,14 +259,20 @@ def resolve_biz_access(
     if not usable:
         raise BizCredentialUnavailable("店铺凭证已失效（过期或已撤销）")
 
-    # 6) 授权权限快照 -> 能力解析（fail-closed）。
-    app_permissions = parse_permissions(credential.scopes) or parse_permissions(
-        os.environ.get(ENV_APP_PERMISSIONS)
-    )
+    # 6) 授权权限快照 -> 能力解析（fail-closed；四集合求交，L1）。
+    #    店铺快照**只**来自 credential.scopes（不读 env 回退）；scopes 为空 => 空能力集。
     adapter_shop_type = _to_adapter_shop_type(store.shop_type)
     region = store.region or "TW"
-    resolved = registry.resolve(adapter_shop_type, region, app_permissions)
-    granted_snapshot = frozenset(resolved.granted)
+    shop_snapshot = parse_permissions(credential.scopes)
+    granted_snapshot = compute_effective_capabilities(
+        registry,
+        adapter_shop_type,
+        region,
+        shop_snapshot,
+        store_authorized=True,  # 步骤 3 已校验店铺授权状态（AUTHORIZED/ACTIVE），否则已抛错
+        system_enabled=_system_capabilities_enabled(),
+    )
+    app_permissions = shop_snapshot
 
     # 7) 平台店铺身份（shop_id / merchant_id 来自 store，不猜测）。
     try:
@@ -266,5 +327,7 @@ __all__ = [
     "StoreAccessContext",
     "resolve_biz_access",
     "parse_permissions",
+    "compute_effective_capabilities",
     "ENV_APP_PERMISSIONS",
+    "ENV_SYSTEM_CAPABILITIES_ENABLED",
 ]

@@ -146,7 +146,8 @@ def test_list_only_own_tenant(client: TestClient) -> None:
     body = r.json()
     assert body["total"] == 1
     assert [i["id"] for i in body["items"]] == [STORE_A]
-    assert all(i["organization_id"] == ORG_A for i in body["items"])
+    # L2（P2.7-003）：店铺列表默认不返回内部 organization_id（最小暴露）；隔离已由 id 归属保证。
+    assert all("organization_id" not in i for i in body["items"])
 
     r2 = client.get("/api/v1/stores", headers=_hdr(ORG_B))
     assert [i["id"] for i in r2.json()["items"]] == [STORE_B]

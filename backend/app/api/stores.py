@@ -23,9 +23,11 @@ def _value(enum_or_scalar):
 
 
 def _serialize(store: Store) -> dict:
+    # L2（P2.7-003）：MCP/前端默认**不返回内部租户主键 organization_id**（最小暴露）。
+    # 租户已由服务端会话/JWT 确定，客户端无需也不应看到内部 organization_id；
+    # 店铺 `id` 为该租户内的业务资源标识（后续工具以 store_id 幂等引用），保留。
     return {
         "id": store.id,
-        "organization_id": store.organization_id,
         "platform": _value(store.platform),
         "name": store.name,
         "external_store_id": store.external_store_id,

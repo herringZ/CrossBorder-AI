@@ -33,6 +33,39 @@ from app.services.shopee_biz_access import BizResourceNotFound, resolve_biz_acce
 #: 订单时间窗上限（Adapter 契约 §2.4：≤15 天）。默认查询最近 15 天。
 MAX_ORDER_TIME_RANGE_SECONDS = 15 * 24 * 3600
 
+#: L3（P2.7-003）：订单 package_list **白名单投影**。
+#: 平台原始 package_list dict 可能含物流面单/追踪号/收件信息等敏感字段，**禁止透传**。
+#: 仅保留运营必要的白名单字段；其余一律丢弃（比脱敏更强的 fail-closed）。
+_PACKAGE_TOP_KEYS = (
+    "package_number",
+    "logistics_status",
+    "shipping_carrier",
+    "package_fulfillment_status",
+)
+_PACKAGE_ITEM_KEYS = ("item_id", "model_id", "quantity", "item_name")
+
+
+def project_package_list(packages: Any) -> list[dict[str, Any]]:
+    """白名单投影 package_list：仅保留安全字段，丢弃面单/追踪/买家/收件等敏感字段。"""
+    out: list[dict[str, Any]] = []
+    if not isinstance(packages, (list, tuple)):
+        return out
+    for pkg in packages:
+        if not isinstance(pkg, dict):
+            continue
+        projected: dict[str, Any] = {
+            k: pkg.get(k) for k in _PACKAGE_TOP_KEYS if k in pkg
+        }
+        items = pkg.get("item_list")
+        if isinstance(items, (list, tuple)):
+            projected["item_list"] = [
+                {k: it.get(k) for k in _PACKAGE_ITEM_KEYS if k in it}
+                for it in items
+                if isinstance(it, dict)
+            ]
+        out.append(projected)
+    return out
+
 
 # ---------------------------------------------------------------------------
 # 序列化（仅暴露声明字段；绝不输出 token/secret/raw 原始块）
@@ -94,7 +127,7 @@ def serialize_order_detail(item: OrderDetail) -> dict[str, Any]:
             }
             for it in item.item_list
         ],
-        "package_list": item.package_list,
+        "package_list": project_package_list(item.package_list),
         # 默认脱敏：masked=True 且字段为占位符；未获审批不会出现明文 PII。
         "recipient_address": None
         if addr is None

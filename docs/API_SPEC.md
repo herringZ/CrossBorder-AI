@@ -82,7 +82,7 @@
 | POST | `/api/v1/stores/{store_id}/unbind` | 是 | 解绑：撤销/清空该店铺所有平台凭证（REVOKED+secret 置空）→ 店铺 `UNAUTHORIZED` → 审计；支持 `Idempotency-Key`。响应：`{store_id,status:"unauthorized",credentials_revoked,platform_revoke:"NOT_VERIFIED"}` |
 | POST | `/api/v1/stores/{store_id}/reauth` | 是 | 重授权：店铺 → `AUTHORIZING`，返回 `{store_id,status:"authorizing",authorize_endpoint:"/api/v1/oauth/authorize",binding:"existing_store",platform_oauth:"NOT_VERIFIED"}`；支持 `Idempotency-Key` |
 
-- `GET /stores/{id}` 当前返回字段：`id, organization_id, platform, name, external_store_id, region, status`（`shop_type/merchant_id` 经 authorization 接口暴露）。
+- `GET /stores/{id}` 当前返回字段：`id, platform, name, external_store_id, region, status`（不返回内部 `organization_id`；`shop_type/merchant_id` 经 authorization 接口暴露）。
 - 解绑后凭证**立即不可用**（内部读取抛 `CredentialUnusableError`）；Shopee 官方 revoke **NOT VERIFIED**（不声称平台侧已撤销）。
 
 ### 5.4 审批（敏感操作）

@@ -1049,3 +1049,56 @@ def test_obs1_n1_failure_order(client, engine, monkeypatch) -> None:
         assert acts.index("pii.delete_started") < acts.index("pii.delete_failed")
 
 
+# --------------------------------------------------------------------------- #
+# 16) L4（P2.7-003）：DSR 删除确认并发安全——原子条件更新（行锁）门控
+#     真实 MySQL8 InnoDB 并发 = NOT VERIFIED（本机无实例）；此处为逻辑级并发单测：
+#     原子条件 UPDATE `... WHERE status='approved'` 保证并发确认仅一个能认领执行。
+# --------------------------------------------------------------------------- #
+def test_l4_dsr_atomic_claim_gate_only_one_wins(client, engine) -> None:
+    from app.security.tenant import TenantContext
+    from app.services.pii_dsr_service import PiiDsrService
+
+    body = client.post(
+        "/api/v1/pii/deletion-requests",
+        json={"store_id": STORE_A, "external_order_id": ORDER_ID, "reason": "concurrency gate"},
+        headers={**hdr(), "Idempotency-Key": "l4-gate"},
+    ).json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+
+    ctx = TenantContext(organization_id=ORG_A, user_id=USER_A_OWNER, role="owner")
+    with Session(engine) as s:
+        svc = PiiDsrService(s, ctx)
+        req = svc.get(body["id"])  # 触发 pending -> approved（reconcile）
+        assert req is not None
+        # 第一次认领（等价的第一个并发 confirm）成功：approved -> executing
+        assert svc._claim_for_execution(body["id"]) is True
+        # 第二个并发 confirm 认领失败（rowcount==0，不再执行任何 PII 操作）
+        assert svc._claim_for_execution(body["id"]) is False
+        s.rollback()
+
+
+def test_l4_dsr_atomic_claim_rejected_on_terminal(client, engine) -> None:
+    from app.security.tenant import TenantContext
+    from app.services.pii_dsr_service import PiiDsrService
+
+    body = client.post(
+        "/api/v1/pii/deletion-requests",
+        json={"store_id": STORE_A, "external_order_id": ORDER_ID, "reason": "terminal gate"},
+        headers={**hdr(), "Idempotency-Key": "l4-term"},
+    ).json()
+    _approve(client, body["approval_id"], hdr(ORG_A, USER_A_ADMIN, "admin"))
+    c = client.post(
+        f"/api/v1/pii/deletion-requests/{body['id']}/confirm",
+        json={"confirm_token": body["confirm_token"]}, headers=hdr(),
+    )
+    assert c.status_code == 200 and c.json()["status"] == "completed"
+
+    ctx = TenantContext(organization_id=ORG_A, user_id=USER_A_OWNER, role="owner")
+    with Session(engine) as s:
+        svc = PiiDsrService(s, ctx)
+        # 终态不可再认领执行（防止重复/串发执行）
+        assert svc._claim_for_execution(body["id"]) is False
+        s.rollback()
+
+
+

@@ -525,3 +525,106 @@ def test_write_methods_absent(client: TestClient) -> None:
 def test_products_require_auth_401(client: TestClient) -> None:
     r = client.get(f"{_base(STORE_A)}/products")
     assert r.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# P2.7-003 安全整改：L1（scopes 空不回退 env + 四集合求交）/ L2（不返回内部主键）/ L3（package_list 白名单）
+# ---------------------------------------------------------------------------
+def test_l1_empty_scopes_fail_closed_ignores_env(
+    client: TestClient, engine, mock_client: MockShopeeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L1：credential.scopes 为空 -> 能力 fail-closed；**不得**回退全局 env 权限。"""
+    _seed_product_mock(mock_client)
+    now = datetime.utcnow()
+    with Session(engine) as s:
+        s.add(Store(id=104, organization_id=ORG_A, platform=Platform.SHOPEE, name="S Empty",
+                    external_store_id="9004", region="TW", status=StoreStatus.AUTHORIZED,
+                    shop_type=ShopType.LOCAL))
+        s.add(PlatformAccount(id=4, organization_id=ORG_A, store_id=104, platform=Platform.SHOPEE,
+                              account_type=AccountType.SHOP, external_account_id="9004",
+                              status=AccountStatus.CONNECTED))
+        s.add(PlatformCredential(id=9004, organization_id=ORG_A, platform_account_id=4,
+                                 credential_type=CredentialType.ACCESS_TOKEN,
+                                 secret_value="MOCK_EMPTY_SCOPE_TOKEN_NOT_REAL",
+                                 encryption_key_version=1, expires_at=now + timedelta(hours=1),
+                                 rotated_at=now, status=AccountStatus.CONNECTED, scopes=""))
+        s.commit()
+    # 显式设置全局 env 权限，验证也不生效（L1 已删除 env 回退）
+    monkeypatch.setenv("SHOPEE_GRANTED_APP_PERMISSIONS", "product,order,logistics")
+    r = client.get(f"{_base(104)}/products", headers=hdr())
+    assert r.status_code == 403, r.text
+    assert r.json()["code"] == "capability_not_supported"
+
+
+def test_l1_four_set_intersection_unit() -> None:
+    """L1 纯函数：能力 = 平台支持 ∩ 店铺快照 ∩ 组织授权 ∩ 系统启用。"""
+    from app.adapters.platforms.shopee.models import ShopType as AdapterShopType
+    from app.services.shopee_biz_access import compute_effective_capabilities
+
+    reg = CapabilityRegistry()
+    full = frozenset({"product", "order", "logistics"})
+    eff = compute_effective_capabilities(reg, AdapterShopType.LOCAL, "TW", full)
+    assert {Capability.PRODUCT_READ, Capability.ORDER_READ, Capability.INVENTORY_READ} <= eff
+    assert Capability.PRODUCT_WRITE not in eff  # 系统启用(disabled) 维度 fail-closed
+    # 店铺快照缺 order -> ORDER_READ 不授予（店铺快照维度）
+    eff2 = compute_effective_capabilities(reg, AdapterShopType.LOCAL, "TW", frozenset({"product"}))
+    assert Capability.ORDER_READ not in eff2 and Capability.PRODUCT_READ in eff2
+    # 组织未授权 -> 空集（组织授权维度）
+    assert compute_effective_capabilities(
+        reg, AdapterShopType.LOCAL, "TW", full, store_authorized=False
+    ) == frozenset()
+    # 系统停用 -> 空集（系统启用维度）
+    assert compute_effective_capabilities(
+        reg, AdapterShopType.LOCAL, "TW", full, system_enabled=False
+    ) == frozenset()
+    # 空快照(无 scopes) -> 空集，绝不回退 env（fail-closed）
+    assert compute_effective_capabilities(reg, AdapterShopType.LOCAL, "TW", frozenset()) == frozenset()
+
+
+def test_l2_store_list_no_organization_id(client: TestClient) -> None:
+    """L2：/api/v1/stores 默认不返回内部 organization_id（MCP 复用之，最小暴露）。"""
+    r = client.get("/api/v1/stores", headers=hdr())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] >= 1
+    for item in body["items"]:
+        assert "organization_id" not in item
+        assert "credential_id" not in item
+
+
+def test_l3_package_list_projected_and_sensitive_redacted(
+    client: TestClient, mock_client: MockShopeeClient
+) -> None:
+    """L3：订单 package_list 白名单投影；面单/追踪/买家/收件等敏感字段不得透传。"""
+    mock_client.static[PATH_ORDER_DETAIL] = {
+        "order_list": [{
+            "order_sn": "SNX", "order_status": "READY_TO_SHIP",
+            "package_list": [{
+                "package_number": "PKG-1",
+                "logistics_status": "LOGISTICS_PICKUP_DONE",
+                "shipping_carrier": "SPX",
+                # 以下敏感字段必须被白名单投影丢弃（不透传原始 dict）
+                "tracking_number": "TRK-SECRET-123",
+                "shipping_label_url": "https://secret/label.pdf",
+                "buyer_phone": "0900000000",
+                "recipient_address": {"name": "Alice", "phone": "0900000000"},
+                "item_list": [{"item_id": 1, "model_id": 2, "quantity": 3,
+                               "item_name": "T-Shirt", "buyer_note": "secret note"}],
+            }],
+        }]
+    }
+    r = client.get(f"{_base(STORE_A)}/orders/SNX", headers=hdr())
+    assert r.status_code == 200, r.text
+    pl = r.json()["package_list"]
+    assert len(pl) == 1
+    pkg = pl[0]
+    assert pkg["package_number"] == "PKG-1"
+    assert pkg["logistics_status"] == "LOGISTICS_PICKUP_DONE"
+    for forbidden in ("tracking_number", "shipping_label_url", "buyer_phone", "recipient_address"):
+        assert forbidden not in pkg
+    assert pkg["item_list"][0]["item_id"] == 1 and pkg["item_list"][0]["quantity"] == 3
+    assert "buyer_note" not in pkg["item_list"][0]
+    # 全响应体不得出现敏感明文（面单/追踪号/买家电话/姓名/私密备注）
+    text = r.text
+    for secret in ("TRK-SECRET-123", "secret/label.pdf", "0900000000", "Alice", "secret note"):
+        assert secret not in text
