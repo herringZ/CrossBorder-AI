@@ -29,6 +29,9 @@ mcp/.server.err.log
 celerybeat-schedule*
 backend/celerybeat-schedule*
 
+# --- Local demo runtime（本地演示，不入库）---
+.demo/
+
 # --- OS / IDE ---
 .DS_Store
 Thumbs.db
