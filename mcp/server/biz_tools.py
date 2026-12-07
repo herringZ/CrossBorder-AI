@@ -1,28 +1,34 @@
-"""CrossBorder AI MCP — 只读业务工具（P2.6-006）。
+"""CrossBorder AI MCP — 只读业务工具（P2.6-006 → P2.7-001 用户级身份）。
 
 暴露 6 个**只读**工具，全部经 ``BizApiClient`` 调用后端**只读业务 REST API**
 （复用业务 Service 层，MCP 不直连 DB、不自带业务逻辑）：
 
-    list_stores   列出当前认证租户的店铺
+    list_stores   列出当前认证用户的店铺
     list_products 列出店铺商品（分页/状态/ID/关键词过滤）
     get_product   商品详情
     list_orders   列出订单（时间窗 ≤15 天；买家 PII 默认脱敏）
     get_order     订单详情（买家 PII 默认脱敏）
     get_inventory 库存详情（按 item_id，可选 model_id）
 
-统一约定：
-- **租户隔离**：工具签名**不含 org 参数**。org 由后端依服务端凭证（``BIZ_API_TOKEN``）
-  实时解析；Agent 无法传 org 切换租户。店铺归属由后端校验（跨租户 403 / 不存在 404）。
-- **统一结构化返回信封**（JSON 文本内容块）：::
+P2.7-001 身份（关键变更，见 docs/P2.7_IDENTITY.md §7）：
+- **用户身份来自设备凭证**：每次 ``tools/call`` 的 HTTP 请求头 ``Authorization: Bearer <device_credential>``
+  （由 MCP Python SDK 的 ``Context.headers`` 提供）。工具用 ``server.identity.IdentityTokenProvider``
+  把设备凭证换成**短期用户 JWT**，再以 ``Bearer <user JWT>`` 调后端业务 API。
+- **工具签名无 org/user_id/device_id 参数**（并入自动化测试断言）；org 由后端 SEC-1 依用户 JWT
+  的 ``sub`` 实时解析；Agent 传的任何 org 参数**一律无效**（schema 不含该参数）。
+- **fail-closed**：无有效设备凭证 / 凭证无效-撤销-过期-锁定 / 身份服务不可达 -> 结构化错误，
+  绝不匿名或回退固定 org。
+- **数据最小暴露**：业务返回里的内部标识（``organization_id``/``user_id``/``device_id`` 等）
+  在 MCP 边界统一剔除（纵深防御，配合 L2）；设备凭证 / 用户 JWT 绝不出现在返回值。
 
-      { "ok": true,  "tool": "...", "request_id": "<uuid>", "source": "internal-business-api",
-        "mock": <bool?>, "data": { ...后端业务投影... } }
-      { "ok": false, "tool": "...", "request_id": "<uuid>", "source": "internal-business-api",
-        "error": { "code": "...", "message": "...", "http_status": <int|null> } }
+统一结构化返回信封（JSON 文本内容块）：::
+
+    { "ok": true,  "tool": "...", "request_id": "<uuid>", "source": "internal-business-api",
+      "mock": <bool?>, "data": { ...后端业务投影（已最小暴露）... } }
+    { "ok": false, "tool": "...", "request_id": "<uuid>", "source": "internal-business-api",
+      "error": { "code": "...", "message": "...", "http_status": <int|null> } }
 
 - **请求追踪**：``request_id`` 每次调用生成，作为 ``X-Request-Id`` 发往后端并回填信封。
-- **超时/错误**：超时 -> ``upstream_timeout``；上游不可达 -> ``upstream_unavailable``；
-  业务错误沿用后端 ``code``（not_found/forbidden/store_not_authorized/... ）。
 - **只读**：仅 GET，无任何写工具；不提供通用 execute/SQL/HTTP 绕过。
 """
 from __future__ import annotations
@@ -31,7 +37,42 @@ from typing import Annotated, Any, Awaitable, Callable
 
 from pydantic import Field
 
+from mcp.server.mcpserver import Context
+
 from .biz_client import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, BizApiClient, BizApiError
+from .identity import (
+    IdentityError,
+    extract_credential_from_headers,
+    get_identity_provider,
+)
+
+#: 返回给 Agent 前统一剔除的内部标识键（纵深防御；org_ref/外部 id 不受影响）。
+_FORBIDDEN_OUTPUT_KEYS = frozenset(
+    {
+        "organization_id",
+        "organizationId",
+        "org_id",
+        "orgId",
+        "user_id",
+        "userId",
+        "device_id",
+        "deviceId",
+        "devices_id",
+    }
+)
+
+
+def _redact(value: Any) -> Any:
+    """递归剔除内部标识键（保持其余业务投影原样；不删除 id/store_id/item_id 等业务 id）。"""
+    if isinstance(value, dict):
+        return {
+            k: _redact(v)
+            for k, v in value.items()
+            if k not in _FORBIDDEN_OUTPUT_KEYS
+        }
+    if isinstance(value, list):
+        return [_redact(v) for v in value]
+    return value
 
 
 def _envelope(
@@ -49,10 +90,11 @@ def _envelope(
         "source": "internal-business-api",
     }
     if error is None:
-        env["data"] = data
+        safe_data = _redact(data)
+        env["data"] = safe_data
         # 若有分页 mock 标记则上浮到信封顶层，便于 Agent 明确「Mock 通过≠真实成功」。
-        if isinstance(data, dict):
-            page = data.get("page")
+        if isinstance(safe_data, dict):
+            page = safe_data.get("page")
             if isinstance(page, dict) and "mock" in page:
                 env["mock"] = bool(page.get("mock"))
     else:
@@ -60,8 +102,47 @@ def _envelope(
     return env
 
 
-async def _run(tool: str, call: Callable[[BizApiClient], Awaitable[Any]]) -> dict[str, Any]:
-    client = BizApiClient()
+async def _run(tool: str, ctx: Context, call: Callable[[BizApiClient], Awaitable[Any]]) -> dict[str, Any]:
+    """工具执行骨架：解析设备凭证 -> 换用户 JWT -> 调后端只读 API -> 结构化信封。"""
+    credential = extract_credential_from_headers(getattr(ctx, "headers", None))
+    if not credential:
+        # fail-closed：无有效设备凭证绝不匿名/回退固定 org。
+        return _envelope(
+            tool=tool,
+            request_id=None,
+            error={
+                "code": "unauthorized",
+                "message": "缺少有效设备凭证，已拒绝调用（fail-closed）",
+                "http_status": 401,
+            },
+        )
+
+    provider = get_identity_provider()
+    try:
+        identity = await provider.resolve(credential)
+    except IdentityError as exc:
+        # 凭证无效/撤销/过期/锁定/身份服务不可达：结构化拒绝，绝不发起业务调用。
+        if exc.code in ("invalid_device_credential", "device_revoked", "device_expired", "unauthorized"):
+            provider.invalidate(credential)
+        return _envelope(
+            tool=tool,
+            request_id=None,
+            error={"code": exc.code, "message": exc.message, "http_status": exc.http_status},
+        )
+
+    # 多组织但无活动组织 -> 需显式切换（不在服务端“随便选一个”，I6）。
+    if identity.active_org is None and len(identity.orgs) > 1:
+        return _envelope(
+            tool=tool,
+            request_id=None,
+            error={
+                "code": "org_required",
+                "message": "当前用户属于多个组织且未选择活动组织；请在 DSH/Web 显式切换组织后再调用。",
+                "http_status": 409,
+            },
+        )
+
+    client = BizApiClient(token=identity.access_token)
     try:
         data = await call(client)
     except BizApiError as exc:
@@ -80,20 +161,22 @@ async def _run(tool: str, call: Callable[[BizApiClient], Awaitable[Any]]) -> dic
 # ---------------------------------------------------------------------------
 # 工具实现（只读）
 # ---------------------------------------------------------------------------
-async def list_stores() -> dict:
-    """List stores of the authenticated tenant (read-only).
+async def list_stores(ctx: Context) -> dict:
+    """List stores of the authenticated user (read-only).
 
-    Calls the internal business REST API (shared Service layer); the organization
-    is resolved server-side from the MCP service credential, so no org parameter
-    is accepted. Returns {items,total} under the "data" envelope key.
+    User identity comes from the per-request device credential (resolved to a
+    short-lived user JWT); the organization is resolved server-side by the
+    backend SEC-1 from the user identity — no org parameter is accepted.
+    Returns {items,total} under the "data" envelope key (internal ids redacted).
     """
-    return await _run("list_stores", lambda c: c.list_stores())
+    return await _run("list_stores", ctx, lambda c: c.list_stores())
 
 
 async def list_products(
+    ctx: Context,
     store_id: Annotated[
         int,
-        Field(description="Store id. Must belong to the authenticated tenant (server-enforced).", ge=1),
+        Field(description="Store id. Must belong to the authenticated user's org (server-enforced).", ge=1),
     ],
     offset: Annotated[int, Field(description="Pagination offset (>=0).", ge=0)] = 0,
     page_size: Annotated[
@@ -112,6 +195,7 @@ async def list_products(
     """List products of a store (read-only). Returns {items,page}. Contains no token/secret."""
     return await _run(
         "list_products",
+        ctx,
         lambda c: c.list_products(
             store_id,
             offset=offset,
@@ -124,14 +208,16 @@ async def list_products(
 
 
 async def get_product(
+    ctx: Context,
     store_id: Annotated[int, Field(description="Store id (server-enforced ownership).", ge=1)],
     product_id: Annotated[int, Field(description="Product (item) id.", ge=1)],
 ) -> dict:
     """Get one product detail (read-only). Contains no token/secret."""
-    return await _run("get_product", lambda c: c.get_product(store_id, product_id))
+    return await _run("get_product", ctx, lambda c: c.get_product(store_id, product_id))
 
 
 async def list_orders(
+    ctx: Context,
     store_id: Annotated[int, Field(description="Store id (server-enforced ownership).", ge=1)],
     time_range_field: Annotated[
         str, Field(description="Time field to filter on: 'create_time' or 'update_time'.")
@@ -151,6 +237,7 @@ async def list_orders(
     """List orders of a store (read-only, time window <= 15 days). Buyer PII is masked by default."""
     return await _run(
         "list_orders",
+        ctx,
         lambda c: c.list_orders(
             store_id,
             time_range_field=time_range_field,
@@ -164,21 +251,23 @@ async def list_orders(
 
 
 async def get_order(
+    ctx: Context,
     store_id: Annotated[int, Field(description="Store id (server-enforced ownership).", ge=1)],
     order_id: Annotated[str, Field(description="Order SN.", min_length=1, max_length=64)],
 ) -> dict:
     """Get one order detail (read-only). Buyer PII is masked by default; no plaintext PII returned."""
-    return await _run("get_order", lambda c: c.get_order(store_id, order_id))
+    return await _run("get_order", ctx, lambda c: c.get_order(store_id, order_id))
 
 
 async def get_inventory(
+    ctx: Context,
     store_id: Annotated[int, Field(description="Store id (server-enforced ownership).", ge=1)],
     item_id: Annotated[int, Field(description="Product (item) id.", ge=1)],
     model_id: Annotated[int | None, Field(description="Optional model id.", ge=1)] = None,
 ) -> dict:
     """Get inventory of one item (read-only). Optionally by model_id."""
     return await _run(
-        "get_inventory", lambda c: c.get_inventory(store_id, item_id, model_id=model_id)
+        "get_inventory", ctx, lambda c: c.get_inventory(store_id, item_id, model_id=model_id)
     )
 
 
@@ -187,16 +276,16 @@ TOOL_SPECS: list[tuple[Callable[..., Awaitable[dict]], str, str]] = [
     (
         list_stores,
         "list_stores",
-        "List stores of the authenticated tenant (read-only). Calls the internal business "
-        "REST API (shared Service layer); org is resolved server-side from the MCP service "
-        "credential — no org parameter is accepted.",
+        "List stores of the authenticated user (read-only). User identity comes from the per-request "
+        "device credential (resolved server-side to a short-lived user JWT); org is resolved by the "
+        "backend — no org parameter is accepted. Internal ids are redacted.",
     ),
     (
         list_products,
         "list_products",
-        "List products of a store (read-only). Pagination/status/id/keyword filters. "
-        "Store ownership, org isolation and capability gating are enforced server-side. "
-        "Returns {items,page}; no token/secret.",
+        "List products of a store (read-only). Pagination/status/id/keyword filters. Store ownership, "
+        "org isolation and capability gating are enforced server-side (SEC-1). Returns {items,page}; "
+        "no token/secret/internal ids.",
     ),
     (
         get_product,
@@ -206,26 +295,26 @@ TOOL_SPECS: list[tuple[Callable[..., Awaitable[dict]], str, str]] = [
     (
         list_orders,
         "list_orders",
-        "List orders of a store (read-only). Time window must be <= 15 days. Buyer PII is "
-        "masked by default. Server-enforced org/store isolation.",
+        "List orders of a store (read-only). Time window must be <= 15 days. Buyer PII is masked by "
+        "default. Server-enforced org/store isolation.",
     ),
     (
         get_order,
         "get_order",
-        "Get one order detail by order SN (read-only). Buyer PII is masked by default; "
-        "plaintext PII is never returned.",
+        "Get one order detail by order SN (read-only). Buyer PII is masked by default; plaintext PII "
+        "is never returned.",
     ),
     (
         get_inventory,
         "get_inventory",
-        "Get inventory of one item (read-only), optionally by model_id. Server-enforced "
-        "store ownership; no token/secret.",
+        "Get inventory of one item (read-only), optionally by model_id. Server-enforced store "
+        "ownership; no token/secret.",
     ),
 ]
 
 
 def register_biz_tools(mcp: Any) -> None:
-    """把 6 个只读业务工具注册到 MCPServer 实例（schema 由函数签名自动生成）。"""
+    """把 6 个只读业务工具注册到 MCPServer 实例（schema 由函数签名自动生成；ctx 自动注入、不入 schema）。"""
     for fn, name, description in TOOL_SPECS:
         mcp.add_tool(fn, name=name, description=description)
 

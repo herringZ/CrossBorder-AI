@@ -8,8 +8,11 @@
     （工程约束：「Web 与 MCP 共用业务 Service 层」）。
 
 安全不变量（fail-closed）：
-- **不接受客户端 org**：上游身份是**服务端配置的服务凭证** ``BIZ_API_TOKEN``（后端 JWT），
-  由后端 SEC-1 依该身份实时解析权威 ``TenantContext``/org。Agent 传入的任何 org 一律无效。
+- **不接受客户端 org**：上游身份是**每设备凭证换来的短期用户 JWT**（P2.7-001，见
+  ``server.identity``）——由调用方通过 ``token=`` 注入；后端 SEC-1 依用户 JWT 的 ``sub``
+  实时解析权威 ``TenantContext``/org。Agent 传入的任何 org 一律无效。
+- **不再固定单组织服务凭证**：正式路径不使用环境里的固定 ``BIZ_API_TOKEN``；每次调用都以
+  当前设备对应用户的短期 JWT 身份访问后端（无有效设备凭证则工具层 fail-closed）。
 - **店铺权限/越权**：只透传路径里的 ``store_id``，后端强制 store 必须属于当前 org
   （跨租户 403、不存在 404），平台调用绑定该店 ``shop_id``，无法跨店访问。
 - **不泄露凭证/明文 PII**：本客户端只透传后端**已脱敏的业务投影**；绝不返回
@@ -20,8 +23,8 @@
 
 环境变量：
     BIZ_API_BASE_URL  后端基址，默认 ``http://127.0.0.1:8001``（REST 服务地址）。
-    BIZ_API_TOKEN     服务端业务 API 凭证（后端 JWT）；缺失 -> ``biz_api_not_configured``。
     BIZ_API_TIMEOUT   请求超时秒数，默认 ``10``。
+    （P2.7-001：不再读取固定 ``BIZ_API_TOKEN``；凭证由 ``token=`` 每请求注入，见 server.identity。）
 """
 from __future__ import annotations
 
@@ -90,7 +93,8 @@ class BizApiClient:
         timeout: float | None = None,
     ) -> None:
         self.base_url = (base_url or _default_base_url()).rstrip("/")
-        self.token = token if token is not None else os.environ.get("BIZ_API_TOKEN", "")
+        # P2.7-001：短期用户 JWT 由每设备凭证换取后通过 token= 注入；不读取固定 env 凭证。
+        self.token = token or ""
         self.timeout = timeout if timeout is not None else _default_timeout()
         #: 最近一次调用的追踪 id（成功/失败都回填）。
         self.last_request_id: str | None = None
@@ -109,10 +113,10 @@ class BizApiClient:
         self.last_request_id = rid
 
         if not self.token:
-            # fail-closed：未配置上游凭证时绝不发起匿名请求。
+            # fail-closed：无用户 JWT（未注入 per-request 凭证）时绝不发起匿名请求。
             raise BizApiError(
-                "biz_api_not_configured",
-                "MCP 未配置 BIZ_API_TOKEN（业务内部 API 凭证缺失，已拒绝调用）",
+                "credential_unavailable",
+                "缺少用户凭证（未注入 per-request 用户 JWT，已拒绝调用）",
                 http_status=None,
                 request_id=rid,
             )

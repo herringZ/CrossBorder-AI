@@ -13,11 +13,11 @@
 | 项 | 值 |
 |---|---|
 | 服务名 `serverInfo.name` | `crossborder-ai-mcp` |
-| 版本 `serverInfo.version` | `0.2.0` |
+| 版本 `serverInfo.version` | `0.3.0`（P2.7-001 用户级身份） |
 | 传输 | MCP Streamable HTTP（`POST/GET/DELETE /mcp`，`json_response=true`） |
 | 默认监听 | `http://127.0.0.1:8000/mcp`（可用 `MCP_HOST`/`MCP_PORT` 覆盖） |
-| 健康检查 | `GET /health`（免认证，仅存活探测，不暴露工具） |
-| 认证 | Bearer 静态 Token（`MCP_TOKEN` 环境变量），最小服务端校验位 |
+| 健康检查 | `GET /health`（免认证，仅存活探测，不暴露工具/身份） |
+| 认证 | **设备凭证**（`Authorization: Bearer <device_credential>`；MCP 换短期用户 JWT，org 由后端 SEC-1 解析）；可选 `MCP_TOKEN` 仅本地协议测试 |
 | 协议版本（本地协商） | `2025-11-25`（由 MCP Python SDK 2.3.0 协商得出，见 §8 限制） |
 
 ---
@@ -94,17 +94,26 @@
 
 ---
 
-## 3. 认证（最小 Token 方案）
+## 3. 认证（P2.7-001 用户级身份 / 设备凭证）
 
-- 方案：**Bearer 静态 Token**，服务端从环境变量 `MCP_TOKEN` 读取期望值；请求头必须为 `Authorization: Bearer <MCP_TOKEN>`。
-- 校验：常量时间比较；`/mcp` 及其子路径受保护；`GET /health` 免认证；`MCP_TOKEN` 未配置时 `/mcp` **fail-closed**（503），不提供服务。
-- 未授权返回：HTTP `401` + JSON-RPC 形状错误体：
+> P2.7-001 起，正式路径用**每设备凭证**代表用户身份，取代旧的固定 `BIZ_API_TOKEN`（单一 org）与静态 `MCP_TOKEN`。
+
+- **入口守卫（HTTP 层）**：`/mcp` 及其子路径必须带 `Authorization: Bearer <device_credential>`（或 `Device <...>`）；
+  缺失/格式非法 -> HTTP `401` + JSON-RPC 形状错误体（`error.code=-32001`）；`GET /health` 免认证。
+  - 兼容本地协议测试：若配置了 `MCP_TOKEN`，令牌必须**等于它**或**形如设备凭证**（≥24 urlsafe 字符）；
+    这只是粗粒度预过滤。**即便用 `MCP_TOKEN` 通过入口，业务工具仍会把它当设备凭证去后端换用户 JWT，
+    换不到即 fail-closed —— 静态 token 无法读取任何租户业务数据。**
+- **权威身份（工具层，见 §14）**：每个业务 `tools/call` 用请求头里的设备凭证向后端
+  `POST /api/v1/identity/mcp/token`（`Authorization: Device <credential>`）换**短期用户 JWT**，
+  再以 `Bearer <user JWT>` 调后端只读业务 API；org 由后端 SEC-1 依用户身份实时解析。
+- **fail-closed**：无有效设备凭证 / 无效 / 撤销 / 过期 / 锁定 -> 结构化工具错误（`unauthorized` /
+  `invalid_device_credential` / `device_revoked` / `device_expired` / `device_locked`），绝不匿名或回退固定 org。
+- **最小暴露**：设备凭证/用户 JWT 不写日志、不返回 Agent；工具输出剔除 `organization_id`/`user_id` 等内部标识。
+- 未授权返回示例（缺凭证）：
 
 ```json
-{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"unauthorized: missing or invalid bearer token"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"unauthorized: missing or invalid device credential"}}
 ```
-
-- 说明（边界）：这是**最小校验位**，不接入密钥管理/OAuth 资源服务器/令牌轮换；生产阶段应替换为正式鉴权（OAuth2 / 短期 JWT / 网关层校验），并启用 TLS。Token 不写入仓库，依据环境注入（见 `mcp/run_server.ps1`、`mcp/verify.ps1`）。
 
 ---
 
@@ -338,15 +347,17 @@ desktop/package.json      SHA256=E74BFEE374111446781BAEB634083BC0F6D54C2BFF630DC
 
 ```
 DSH Agent
-  └─(MCP Streamable HTTP + Bearer MCP_TOKEN)─▶ MCP Server (mcp/server)
-        └─(HTTP + Bearer BIZ_API_TOKEN, X-Request-Id)─▶ 后端只读业务 REST API (/api/v1/stores...)
-              └─ CatalogQueryService ─▶ Store/Org 权限校验 ─▶ ShopeeShopAdapter ─▶ (Mock)ShopeeClient
+  └─(MCP Streamable HTTP + Authorization: Bearer <device_credential>)─▶ MCP Server (mcp/server)
+        ├─(Authorization: Device <device_credential> → 用户 JWT, 缓存)─▶ 后端 POST /api/v1/identity/mcp/token
+        └─(HTTP + Authorization: Bearer <user JWT>, X-Request-Id)─▶ 后端只读业务 REST API (/api/v1/stores...)
+              └─ CatalogQueryService ─▶ SEC-1 依用户身份解析 org + Store/Org 权限校验 ─▶ ShopeeShopAdapter ─▶ (Mock)ShopeeClient
 ```
 
 - **经业务 Service / 内部 API 调用**：MCP 工具全部走 `BizApiClient` → 后端 REST（`/api/v1`），
   复用 `CatalogQueryService`/Adapter；**MCP 不直连数据库、不重复实现业务逻辑**（工程约束「Web 与 MCP 共用业务 Service 层」）。
-- **组织隔离（服务端定 org）**：工具签名**不含 org / organization_id**。上游身份为 MCP Server 的**服务端凭证**
-  `BIZ_API_TOKEN`（后端 JWT），由后端 SEC-1 实时解析权威 `TenantContext`/org。**Agent 无法传 org 切换租户**。
+- **用户级身份（P2.7-001）**：工具签名**不含 org / user_id / device_id**。上游身份为**每设备凭证换来的
+  短期用户 JWT**（`server.identity`）；org 由后端 SEC-1 依用户 JWT 的 `sub` 实时解析。**Agent 无法传 org 切换租户**。
+  不再使用固定 `BIZ_API_TOKEN`（单一 org）。（详见 §14）
 - **店铺权限**：仅透传路径 `store_id`，后端强制 store 属当前 org（跨租户 **403**、不存在 **404**），
   平台调用绑定该店 `shop_id`，商品/订单/SKU ID 无法跨店。
 - **能力门控与 PII**：能力未授予/未验证/禁用 → **403 `capability_not_supported`**；订单买家 PII **默认脱敏**；
@@ -479,17 +490,79 @@ mcp__demo__get_inventory  { "store_id": 101, "item_id": 1 }
 |---|---|---|
 | 协议 + 工具发现（system_ping） | `mcp\verify.ps1` → tests/verify_mcp.py | **9/9 PASS**（tools/list = 7 工具） |
 | DSH 同款 SDK 客户端 | verify.ps1 [B]（`@modelcontextprotocol/client`） | **4/4 PASS**（发现 7 工具、调用 system_ping） |
-| 只读业务工具契约（Fake 内部 API） | `tests/verify_biz_tools.py` | **19/19 PASS**（含 403/404/500/超时/追踪/无 org/fail-closed/无写工具） |
-| MCP→真实后端 REST→Service→Mock Adapter | `mcp\verify_biz_live.ps1` | **16/16 PASS**（列表/详情/PII 脱敏/404/跨租户 403/无 secret 泄露/追踪） |
+| 只读业务工具契约（Fake 内部 API + Fake 身份端点） | `tests/verify_biz_tools.py` | **23/23 PASS**（含 403/404/500/超时/追踪/无 org/redaction/凭证不泄露/fail-closed/无写工具） |
+| MCP→真实后端 REST→Service→Mock Adapter（设备凭证身份） | `mcp\verify_biz_live.ps1` | **16/16 PASS**（列表/详情/PII 脱敏/404/跨租户 403/无 secret 泄露/追踪） |
+| 身份解析器（缓存/刷新/fail-closed） | `tests/verify_identity_resolver.py` | **10/10 PASS**（缓存命中/提前刷新/无效/撤销/缺凭证/不可达） |
+| **P2.7 多租户隔离（真实后端 + 真实 MCP，多设备）** | `mcp\verify_identity_live.ps1` | **19/19 PASS**（A/B 各见各 org、org 参数无效、跨租户 403、org_required、撤销/无效拒绝、无泄露） |
 
-> `verify_biz_live.py` 起真实后端（backend venv，种子 SQLite + MockShopeeClient）与真实 MCP Server（mcp venv），
-> 用 MCP Python SDK 通过 Streamable HTTP 驱动。**真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
+> `verify_biz_live.py` / `verify_identity_live.py` 起真实后端（backend venv，种子 SQLite + MockShopeeClient +
+> 身份端点）与真实 MCP Server（mcp venv），用 MCP Python SDK 通过 Streamable HTTP 驱动。
+> **真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
 
 ---
 
-## 13. 未验证 / NOT VERIFIED（P2.6-006）
+## 13. 未验证 / NOT VERIFIED（P2.6-006 / P2.7-001）
 
 - **真实 Shopee Open Platform**（真实商品/订单/库存读取、真实限流/重试）：Mock，**NOT VERIFIED**。
 - **真实 MySQL8 / Redis / Celery**：本机未起；集成验证用 SQLite + Mock，**NOT VERIFIED**。
-- **MCP 调用方身份→后端 JWT 的多身份透传**：当前为「服务端服务凭证（单一 org）」模型；按 DSH 会话逐用户映射为后续工作，**未实现**。
+- **多身份透传（P2.7-001）**：**已实现**——每设备凭证 → 短期用户 JWT，工具无 org/user_id；已用真实后端 + 真实 MCP 验证（§14 / `verify_identity_live.ps1` 19/19）。真实 Redis 限流/多副本会话存储仍 **NOT VERIFIED**。
 - **共享 desktop GUI profile 内的端到端**：未写入（隔离 profile `p1e2e` 已达成，见 §e2e）；**共享会话未验证**。
+- **DSH 桌面 GUI 图形化设备配对面板**：**NOT VERIFIED**（headless 配对脚本 `dsh/pair-device.ps1` + 配置路径已就绪；Web 端配对码生成属 TASK-05）。
+
+---
+
+## 14. P2.7-001 MCP 用户级身份（设备凭证 → 用户 JWT）
+
+> 状态：**已实现并经真实后端 + 真实 MCP 集成验证（多用户多组织隔离 / 撤销 / 失效拒绝）；真实 Shopee / MySQL8 / Redis = NOT VERIFIED**。
+> 契约来源：`docs/P2.7_IDENTITY.md` §7 / §9（E3 `/identity/mcp/token`）、ADR-0005/0006。服务实现：`mcp/server/identity.py`、`mcp/server/auth.py`、`mcp/server/biz_tools.py`。
+
+### 14.1 身份链路（服务端）
+
+```
+tools/call 请求头 Authorization: Bearer <device_credential>
+  → server.identity.IdentityTokenProvider.resolve(credential)
+      → POST {BIZ_API_BASE_URL}/api/v1/identity/mcp/token  (Authorization: Device <credential>)
+      → {access_token(用户JWT), expires_in, active_org, orgs, device_ref}
+      → 进程内缓存（key=sha256(credential)，剩余 <20% 刷新；失败 fail-closed）
+  → BizApiClient(token=<用户JWT>) → GET /api/v1/...        (Authorization: Bearer <用户JWT>)
+      → 后端 SEC-1 依 JWT.sub 实时解析权威 org/role（+ 校验 dev 设备状态；撤销即时生效）
+```
+
+- **工具无 org/user_id 参数**（schema 已断言）；Agent 传入的 org 参数**无效**（被忽略或被 schema 拒绝）。
+- **多组织无活动组织**：E3 返回 `active_org=null` 且 `orgs>1` → 工具返回 `{ok:false, error.code:"org_required"}`（不随便选，I6）；用户须在 DSH/Web 显式切换组织（E5，非工具参数）。
+- **fail-closed**：无凭证 -> `unauthorized`；无效 -> `invalid_device_credential`；撤销 -> `device_revoked`；过期 -> `device_expired`；锁定 -> `device_locked`；身份服务不可达 -> `identity_unavailable`/`identity_timeout`。**绝不匿名 / 回退固定 org**。
+- **最小暴露**：`server.biz_tools._redact` 在返回 Agent 前递归剔除 `organization_id`/`user_id`/`device_id` 等内部标识；`system_ping` runtime detail 仅含机制标签（`auth=device-credential->user-jwt`），不含任何凭证/JWT。
+
+### 14.2 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `BIZ_API_BASE_URL` | `http://127.0.0.1:8001` | 后端基址（身份 `/api/v1/identity/mcp/token` + 业务 `/api/v1`） |
+| `BIZ_IDENTITY_TIMEOUT` | 回退 `BIZ_API_TIMEOUT`（10s） | 身份换 token 超时 |
+| `BIZ_API_TIMEOUT` | `10` | 业务调用超时 |
+| `MCP_TOKEN` | （空） | **可选**本地协议测试 token；仅过入口，无法读取业务数据 |
+| `CROSSBORDER_DEVICE_CREDENTIAL` | （无） | DSH 侧设备凭证（bundle 用 `!!js` 引用，不入库） |
+
+### 14.3 DSH 侧配对与健康检查
+
+- 配对（E2）：`dsh/pair-device.ps1 -PairingCode <码> -BackendUrl http://127.0.0.1:8001`
+  → 保存设备凭证到 `%USERPROFILE%\.crossborder\device-credential`，打印 `active_org`/`orgs`。
+- 配置：`dsh/mcp-bundle-example/cordis.patch.yml` 的 `headers.Authorization = Bearer ${CROSSBORDER_DEVICE_CREDENTIAL}`。
+- 健康检查：`dsh/health-check.ps1`（MCP `/health` + 后端 `/health/live` + 设备凭证 `/identity/me`）。
+- “配对 UI”：配对码**生成**在 Web 工作台（TASK-05）；DSH 侧**输入/绑定**由 `pair-device.ps1`（headless）完成，等价 GUI 面板；**DSH 桌面 GUI 图形化配对面板 NOT VERIFIED**。
+
+### 14.4 自动化测试（真实运行）
+
+| 测试 | 命令 | 结果 |
+|---|---|---|
+| 身份解析器（缓存/刷新/fail-closed） | `tests/verify_identity_resolver.py` | **10/10 PASS** |
+| 业务工具契约（Fake 身份端点 + Fake 业务 API；redaction/fail-closed/无 org） | `tests/verify_biz_tools.py` | **23/23 PASS** |
+| 真实 P2.6-006 集成（设备凭证） | `mcp\verify_biz_live.ps1` | **16/16 PASS** |
+| **真实 P2.7 多租户隔离（多设备）** | `mcp\verify_identity_live.ps1` | **19/19 PASS** |
+| 协议 + system_ping + DSH 同款 SDK | `mcp\verify.ps1` | **9/9 + 4/4 PASS** |
+
+> `verify_identity_live.py` 用两个用户（不同 org）各自设备凭证连接：A 只见 org A 店铺(101)、B 只见 org B 店铺(201)；
+> 传 `org/organization_id` 参数不改身份；cred-A 访问 org B 的 store → **403**；多组织无活动组织 → **org_required**；
+> 撤销设备 → **device_revoked**；无效凭证 → 拒绝；无 Authorization → **401**；输出无 `organization_id`/无设备凭证/JWT。
+> **真实 Shopee / MySQL8 / Redis = NOT VERIFIED**（SQLite + Mock 平台客户端）。
+

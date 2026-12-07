@@ -1,7 +1,16 @@
+# CrossBorder AI Remote MCP server (P2.7-001 multi-tenant user-level identity).
 # Config-only bundle patch: inserts the shipped MCP client plugin row.
-# Points at the CrossBorder AI Remote MCP server (system_ping + read-only biz tools:
-#   list_stores / list_products / get_product / list_orders / get_order / get_inventory).
 # Tools are exposed to the agent as  mcp__<serverName>__<tool>  (here: mcp__demo__<tool>).
+#
+# Identity model (P2.7-001):
+#   The client authenticates to the MCP server with a *device credential* (obtained via the
+#   one-time pairing flow, see pair-device.ps1). The MCP server exchanges that credential for a
+#   short-lived user JWT server-side and calls the backend as that user; the organization is resolved
+#   server-side (no org/user_id parameter is ever accepted from the agent).
+#   The credential is referenced at runtime from the environment, never stored in this file.
+#   Auth failure surface: missing/invalid/revoked device credential -> HTTP 401 / structured
+#   tool error (business tools fail-closed). There is NO anonymous / fixed-org fallback.
+#
 # For a local stdio server use:
 #   transport: stdio
 #   command: python
@@ -13,8 +22,7 @@
         serverName: demo
         transport: streamable-http
         url: http://127.0.0.1:8000/mcp
-        # MCP server enforces a Bearer token (MCP_TOKEN) at /mcp. Referenced at runtime, never stored here.
-        # Auth failure surface: missing/wrong token -> HTTP 401 (tool/list not exposed). Fail-closed.
+        # Device credential (per-device secret from pairing). Referenced at runtime, never stored here.
         headers:
-          Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'
+          Authorization: !!js '`Bearer ${process.env.CROSSBORDER_DEVICE_CREDENTIAL}`'
         failOnStartupError: true

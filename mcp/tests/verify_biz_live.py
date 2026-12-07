@@ -42,6 +42,9 @@ ORG_A, ORG_B = 1, 2
 USER = 7
 STORE_A, STORE_B = 101, 201
 ACCESS_TOKEN_PLAINTEXT = "MOCK_ACCESS_TOKEN_P26_006_NOT_REAL"
+# P2.7-001: business tools now require a real device credential (exchanged for a user JWT).
+# Must match mcp/tests/support/serve_biz_backend.py (org A user device).
+DEVICE_SECRET_A = "p27-dev-A-0123456789abcdefghijABCDEFGHIJ"
 
 MCP_PY = os.path.join(MCP_DIR, ".venv", "Scripts", "python.exe")
 BACKEND_PY = os.path.join(BACKEND_DIR, ".venv", "Scripts", "python.exe")
@@ -113,7 +116,7 @@ async def _run_mcp_checks(mcp_url: str) -> None:
         check("MCP /mcp rejects missing bearer token (401)", r.status_code == 401, f"HTTP {r.status_code}")
 
     jwt_a = mint_jwt(ORG_A)
-    auth_headers = {"Authorization": f"Bearer {MCP_TOKEN}"}
+    auth_headers = {"Authorization": f"Bearer {DEVICE_SECRET_A}"}
     async with httpx2.AsyncClient(headers=auth_headers, timeout=30) as http_client:
         async with streamable_http_client(mcp_url, http_client=http_client) as (read, write):
             async with ClientSession(read, write) as session:
@@ -257,14 +260,14 @@ def main() -> None:
         env.update({
             "MCP_HOST": "127.0.0.1",
             "MCP_PORT": str(mcp_port),
-            "MCP_TOKEN": MCP_TOKEN,
+            "MCP_TOKEN": "",  # P2.7-001: no static token; per-device credential
             "MCP_LOG_LEVEL": "warning",
             "BIZ_API_BASE_URL": backend_url,
-            "BIZ_API_TOKEN": mint_jwt(ORG_A),  # server-side service credential (org resolved by backend)
             "BIZ_API_TIMEOUT": "15",
             "PYTHONPATH": MCP_DIR,
             "PYTHONUTF8": "1",
         })
+        env.pop("BIZ_API_TOKEN", None)
         print(f"[live] starting MCP server (mcp venv) on {mcp_url}", flush=True)
         mcp_proc = subprocess.Popen(
             [MCP_PY, "-m", "server.app"], cwd=MCP_DIR, env=env,

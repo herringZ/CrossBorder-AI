@@ -71,7 +71,7 @@ def test_dsh_does_not_hardcode_bearer_token() -> None:
     assert hits == [], f"DSH 配置疑似硬编码 Bearer 令牌：{hits}"
 
     patch = (REPO / "dsh" / "mcp-bundle-example" / "cordis.patch.yml").read_text(encoding="utf-8")
-    assert "process.env.MCP_TOKEN" in patch, "DSH 授权头应引用 process.env.MCP_TOKEN 模板"
+    assert "process.env.CROSSBORDER_DEVICE_CREDENTIAL" in patch, "DSH 授权头应引用 process.env.CROSSBORDER_DEVICE_CREDENTIAL 模板"
 
 
 def test_mcp_server_token_from_env_not_literal() -> None:

@@ -72,7 +72,7 @@ def test_biz_client_requires_token_failclosed() -> None:
     src = _read(BIZ_CLIENT)
     # 未配置 BIZ_API_TOKEN 时 fail-closed，绝不发起匿名请求
     assert "if not self.token" in src
-    assert "biz_api_not_configured" in src
+    assert "credential_unavailable" in src
 
 
 def test_biz_client_error_status_map_semantics() -> None:

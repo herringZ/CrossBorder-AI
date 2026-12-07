@@ -1,15 +1,24 @@
-"""CrossBorder AI minimal Remote MCP server (T002).
+"""CrossBorder AI Remote MCP server (T002 → P2.7-001 用户级身份).
 
 Transport: MCP Streamable HTTP at POST/GET/DELETE /mcp (matches the DSH
 `@deepseek-ai/dsh-mcp-client` config type `streamable-http`).
 
+身份模型（P2.7-001，见 docs/P2.7_IDENTITY.md §7）：
+    客户端（DSH）在每请求头带 ``Authorization: Bearer <device_credential>``；
+    MCP 用该**设备凭证**向后端 ``POST /api/v1/identity/mcp/token`` 换**短期用户 JWT**，
+    再以 ``Bearer <user JWT>`` 调后端只读业务 API。工具**无 org/user_id 参数**，
+    org 由后端 SEC-1 依用户身份实时解析。无有效设备凭证 -> fail-closed。
+
 Run:
-    set MCP_TOKEN=dev-token-123
+    set BIZ_API_BASE_URL=http://127.0.0.1:8001
     python -m server.app
 Environment:
-    MCP_HOST   (default 127.0.0.1)
-    MCP_PORT   (default 8000)
-    MCP_TOKEN  (required; bearer token enforced by server.auth.BearerAuthASGI)
+    MCP_HOST            (default 127.0.0.1)
+    MCP_PORT            (default 8000)
+    BIZ_API_BASE_URL    (backend base, default http://127.0.0.1:8001; identity + business)
+    BIZ_IDENTITY_TIMEOUT / BIZ_API_TIMEOUT  (seconds, default 10)
+    MCP_TOKEN           (OPTIONAL legacy local-protocol token; enables protocol testing only —
+                         it can NEVER read tenant business data because it is not a device credential)
 
 This module is intentionally small and self-contained so it can be started,
 probed and shut down deterministically during validation.
@@ -25,11 +34,11 @@ from datetime import datetime, timezone
 
 from mcp.server.mcpserver import MCPServer
 
-from .auth import BearerAuthASGI
+from .auth import McpAuthASGI
 from .biz_tools import register_biz_tools
 
 SERVICE_NAME = "crossborder-ai-mcp"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 PROTOCOL = "mcp-streamable-http"
 STARTED_AT = time.time()
 
@@ -42,11 +51,13 @@ mcp = MCPServer(
     name=SERVICE_NAME,
     version=SERVER_VERSION,
     instructions=(
-        "CrossBorder AI remote MCP server. Use system_ping to confirm connectivity and "
-        "version. Read-only business tools (list_stores, list_products, get_product, "
-        "list_orders, get_order, get_inventory) query the internal business REST API "
-        "(shared Service layer). The organization is resolved server-side from the MCP "
-        "service credential; no org parameter is accepted. All business tools are read-only."
+        "CrossBorder AI remote MCP server (multi-tenant, user-level identity). Use system_ping to "
+        "confirm connectivity and version. Read-only business tools (list_stores, list_products, "
+        "get_product, list_orders, get_order, get_inventory) run AS THE AUTHENTICATED USER: the "
+        "device credential supplied by the client is exchanged server-side for a short-lived user "
+        "JWT, and the backend resolves the organization from that user identity. No org/user_id "
+        "parameter is accepted or exposed. Invalid/revoked device credentials are rejected "
+        "(fail-closed). All business tools are read-only."
     ),
 )
 
@@ -76,7 +87,9 @@ async def system_ping(detail: bool = False) -> dict:
         result["runtime"] = {
             "python_version": platform.python_version(),
             "platform": platform.platform(),
-            "auth": "bearer-static-token",
+            # 认证模式标签（不含任何凭证/token/JWT；仅描述机制）。
+            "auth": "device-credential->user-jwt",
+            "identity": "per-user (backend SEC-1 resolves org; no org param)",
             "started_at": datetime.fromtimestamp(STARTED_AT, timezone.utc).isoformat(),
         }
     return result
@@ -89,12 +102,12 @@ register_biz_tools(mcp)
 
 
 def build_app():
-    """Build the ASGI app: MCP streamable-http app + health route + bearer auth guard."""
+    """Build the ASGI app: MCP streamable-http app + health route + device-credential guard."""
     # json_response=True keeps responses as plain JSON (no SSE stream), which is
     # easier to probe deterministically and is a valid Streamable HTTP mode.
     app = mcp.streamable_http_app(streamable_http_path="/mcp", json_response=True)
-    token = os.environ.get("MCP_TOKEN", "")
-    return BearerAuthASGI(app, token=token, protect_prefix="/mcp")
+    static_token = os.environ.get("MCP_TOKEN", "")
+    return McpAuthASGI(app, static_token=static_token, protect_prefix="/mcp")
 
 
 def main() -> None:
@@ -102,13 +115,23 @@ def main() -> None:
 
     host = os.environ.get("MCP_HOST", "127.0.0.1")
     port = int(os.environ.get("MCP_PORT", "8000"))
+    backend = os.environ.get("BIZ_API_BASE_URL", "http://127.0.0.1:8001")
     print(
         f"[{SERVICE_NAME}] starting v{SERVER_VERSION} on http://{host}:{port}/mcp "
-        f"(transport={PROTOCOL}, auth={'bearer' if os.environ.get('MCP_TOKEN') else 'MISSING'})",
+        f"(transport={PROTOCOL}, identity=device-credential->user-jwt, backend={backend})",
         flush=True,
     )
-    if not os.environ.get("MCP_TOKEN"):
-        print("[warn] MCP_TOKEN is not set; the /mcp endpoint will fail closed with 503.", flush=True)
+    if not os.environ.get("BIZ_API_BASE_URL"):
+        print(
+            "[warn] BIZ_API_BASE_URL not set; business tools will use default http://127.0.0.1:8001.",
+            flush=True,
+        )
+    if os.environ.get("MCP_TOKEN"):
+        print(
+            "[info] MCP_TOKEN is set (legacy local-protocol token). It only gates protocol access; "
+            "business tools still require a real device credential (fail-closed).",
+            flush=True,
+        )
     uvicorn.run(build_app(), host=host, port=port, log_level=os.environ.get("MCP_LOG_LEVEL", "info"))
 
 

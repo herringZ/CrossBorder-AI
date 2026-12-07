@@ -9,3 +9,5 @@ smoke.log
 e2e-run.err.log
 .live_backend.log
 .live_mcp.log
+.identity_backend.log
+.identity_mcp.log

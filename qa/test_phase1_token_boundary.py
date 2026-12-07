@@ -36,7 +36,7 @@ def test_dsh_config_no_literal_bearer() -> None:
                 offenders.append(str(p.relative_to(REPO)))
     assert offenders == [], f"DSH 配置疑似硬编码 Bearer：{offenders}"
     patch = (REPO / "dsh" / "mcp-bundle-example" / "cordis.patch.yml").read_text(encoding="utf-8")
-    assert "process.env.MCP_TOKEN" in patch
+    assert "process.env.CROSSBORDER_DEVICE_CREDENTIAL" in patch
 
 
 # ---------------- OAuth 安全视图（Prompt/MCP 消费面）----------------

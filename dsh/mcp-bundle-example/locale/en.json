@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH demo MCP client (CrossBorder AI)",
-    "description": "Mounts the MCP client for the CrossBorder AI remote MCP server; exposes its tools as mcp__<serverName>__<tool> (system_ping + read-only biz tools list_stores/list_products/get_product/list_orders/get_order/get_inventory).",
+    "description": "Mounts the MCP client for the CrossBorder AI remote MCP server using a per-device credential for user-level identity; exposes tools as mcp__<serverName>__<tool> (system_ping + read-only biz tools list_stores/list_products/get_product/list_orders/get_order/get_inventory). The org is resolved server-side from the signed-in user; tools accept no org/user_id parameter.",
     "detail": "docs/DETAIL.md"
   }
 }

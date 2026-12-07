@@ -1,15 +1,20 @@
-"""P2.6-006 live integration harness — REAL backend REST API with seeded SQLite.
+"""P2.6-006 / P2.7-001 live integration harness — REAL backend REST API with seeded SQLite.
 
 Runs under the **backend** virtualenv (it imports the backend app + SQLAlchemy). It
-boots the real FastAPI app (same routers/Service layer as Web) on 127.0.0.1 with:
+boots the real FastAPI app (same routers/Service layer + identity endpoints as Web) on
+127.0.0.1 with:
 
-  * a seeded in-memory SQLite DB (orgs/users/stores/platform accounts/credentials),
+  * a seeded in-memory SQLite DB (orgs/users/members/stores/platform accounts/credentials),
+  * **P2.7-001 seeded devices** (two users in two orgs, a revoked device, a multi-org user),
   * the ``MockShopeeClient`` injected (so no real Shopee/MySQL/Redis is needed),
-  * a seeded mock product/order dataset.
+  * a seeded mock product/order dataset,
+  * the required P2.7 identity peppers so ``validate_security_configuration`` (fail-closed
+    at startup) passes.
 
-The MCP server (``mcp/`` venv) then calls this API over HTTP via ``BizApiClient``,
-proving the full path: MCP tool -> internal business REST API -> CatalogQueryService
--> Adapter. Real Shopee / MySQL8 / Redis = NOT VERIFIED (this uses Mock + SQLite).
+The MCP server (``mcp/`` venv) then drives the MCP protocol with **per-device credentials**;
+the MCP server exchanges each device credential for a short-lived user JWT via
+``POST /api/v1/identity/mcp/token`` and calls this API as that user. Real Shopee / MySQL8 /
+Redis = NOT VERIFIED (this uses Mock + SQLite).
 
 Usage (backend venv):
     backend\\.venv\\Scripts\\python.exe mcp\\tests\\support\\serve_biz_backend.py --port 8811 --secret <jwt-secret>
@@ -21,12 +26,24 @@ import os
 import sys
 from datetime import datetime, timedelta
 
+# --- Test-only identity fixtures (must match mcp/tests/verify_identity_live.py) ---
+DEVICE_PEPPER = "p27-test-device-credential-pepper"
+PAIRING_PEPPER = "p27-test-pairing-code-pepper"
+DEVICE_SECRET_A = "p27-dev-A-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_B = "p27-dev-B-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_REVOKED = "p27-dev-R-0123456789abcdefghijABCDEFGHIJ"
+DEVICE_SECRET_MULTI = "p27-dev-M-0123456789abcdefghijABCDEFGHIJ"
+
 
 def _bootstrap_env(secret: str) -> None:
     # Must be set BEFORE importing app.main (which reads settings at import time).
     os.environ.setdefault("AUTH_JWT_SECRET", secret)
     os.environ.setdefault("CREDENTIAL_ENCRYPTION_KEY", "p26-006-live-enc-key")
     os.environ.setdefault("LICENSE_CODE_PEPPER", "p26-006-live-pepper")
+    # P2.7-001: identity peppers are required (fail-closed) at startup.
+    os.environ.setdefault("PAIRING_CODE_PEPPER", PAIRING_PEPPER)
+    os.environ.setdefault("DEVICE_CREDENTIAL_PEPPER", DEVICE_PEPPER)
+    os.environ.setdefault("MCP_USER_TOKEN_TTL_SECONDS", "900")
     os.environ.setdefault("SHOPEE_PARTNER_ID", "600001")
     os.environ.setdefault("SHOPEE_PARTNER_KEY", "MOCK_PARTNER_KEY_P26_006_NOT_REAL")
     # Capability snapshot fallback for stores whose credential has no scopes.
@@ -58,10 +75,13 @@ def main() -> None:
     from app.db.base import Base
     from app.db.session import get_db
     from app.main import app
+    from app.models.device import Device
     from app.models.enums import (
         AccountStatus,
         AccountType,
         CredentialType,
+        DevicePlatform,
+        DeviceStatus,
         MemberRole,
         MemberStatus,
         Platform,
@@ -72,6 +92,7 @@ def main() -> None:
     from app.models.platform import PlatformAccount, PlatformCredential
     from app.models.store import Store
     from app.models.user import User
+    from app.security.identity_tokens import hmac_sha256_hex
 
     # --- Mock Shopee API paths (contract v2) ---
     PATH_ITEM_LIST = "/api/v2/product/get_item_list"
@@ -81,7 +102,7 @@ def main() -> None:
     PATH_ORDER_DETAIL = "/api/v2/order/get_order_detail"
 
     ORG_A, ORG_B = 1, 2
-    USER = 7
+    USER_A, USER_B, USER_MULTI = 7, 8, 9
     STORE_A, STORE_B = 101, 201
     ACCT_A, ACCT_B = 1, 2
     CRED_A, CRED_B = 9001, 9002
@@ -97,11 +118,18 @@ def main() -> None:
             [
                 Organization(id=ORG_A, name="Org A", slug="org-a"),
                 Organization(id=ORG_B, name="Org B", slug="org-b"),
-                User(id=USER, email="u@example.com"),
-                OrganizationMember(id=1, organization_id=ORG_A, user_id=USER,
+                User(id=USER_A, email="usera@example.com"),
+                User(id=USER_B, email="userb@example.com"),
+                User(id=USER_MULTI, email="usermulti@example.com"),
+                # USER_A -> Org A only; USER_B -> Org B only; USER_MULTI -> both (no active org).
+                OrganizationMember(id=1, organization_id=ORG_A, user_id=USER_A,
+                                   role=MemberRole.OWNER, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=2, organization_id=ORG_B, user_id=USER_B,
                                    role=MemberRole.ADMIN, status=MemberStatus.ACTIVE),
-                OrganizationMember(id=2, organization_id=ORG_B, user_id=USER,
-                                   role=MemberRole.ADMIN, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=3, organization_id=ORG_A, user_id=USER_MULTI,
+                                   role=MemberRole.OPERATOR, status=MemberStatus.ACTIVE),
+                OrganizationMember(id=4, organization_id=ORG_B, user_id=USER_MULTI,
+                                   role=MemberRole.VIEWER, status=MemberStatus.ACTIVE),
                 Store(id=STORE_A, organization_id=ORG_A, platform=Platform.SHOPEE, name="S A",
                       external_store_id="9001", region="TW", status=StoreStatus.AUTHORIZED,
                       shop_type=ShopType.CROSS_BORDER, merchant_id="81001"),
@@ -127,6 +155,28 @@ def main() -> None:
                                    expires_at=now + timedelta(hours=2), rotated_at=now,
                                    status=AccountStatus.CONNECTED,
                                    scopes="product,order,logistics"),
+                # --- P2.7-001 devices (credential hash only; secrets known to the test) ---
+                Device(id=501, user_id=USER_A, organization_id=ORG_A, device_ref="dev_test_a",
+                       device_name="Test A DSH", platform=DevicePlatform.DSH,
+                       credential_hash=hmac_sha256_hex(DEVICE_SECRET_A, DEVICE_PEPPER),
+                       credential_version=1, status=DeviceStatus.ACTIVE,
+                       expires_at=now + timedelta(days=90)),
+                Device(id=502, user_id=USER_B, organization_id=ORG_B, device_ref="dev_test_b",
+                       device_name="Test B DSH", platform=DevicePlatform.DSH,
+                       credential_hash=hmac_sha256_hex(DEVICE_SECRET_B, DEVICE_PEPPER),
+                       credential_version=1, status=DeviceStatus.ACTIVE,
+                       expires_at=now + timedelta(days=90)),
+                Device(id=503, user_id=USER_A, organization_id=ORG_A, device_ref="dev_test_revoked",
+                       device_name="Revoked DSH", platform=DevicePlatform.DSH,
+                       credential_hash=hmac_sha256_hex(DEVICE_SECRET_REVOKED, DEVICE_PEPPER),
+                       credential_version=1, status=DeviceStatus.REVOKED,
+                       revoked_at=now, revoked_reason="test",
+                       expires_at=now + timedelta(days=90)),
+                Device(id=504, user_id=USER_MULTI, organization_id=None, device_ref="dev_test_multi",
+                       device_name="Multi-org DSH", platform=DevicePlatform.DSH,
+                       credential_hash=hmac_sha256_hex(DEVICE_SECRET_MULTI, DEVICE_PEPPER),
+                       credential_version=1, status=DeviceStatus.ACTIVE,
+                       expires_at=now + timedelta(days=90)),
             ]
         )
         s.commit()
