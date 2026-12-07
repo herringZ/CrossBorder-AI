@@ -311,7 +311,10 @@ class BaseShopeeAdapter(ShopeeShopAdapter):
             extra["model_id"] = model_id
         resp = self._call(auth, PATH_ITEM_BASE_INFO, api_name="inventory.get", extra=extra)
         body = resp.response
-        return _inventory_from_body(item_id, model_id, body)
+        # get_item_base_info 返回 {"item_list":[{...stock_info_v2...}]}；取出对应 item 条目再映射，
+        # 否则 available/reserved 会读不到 stock_info_v2 而误报 None（Reviewer Medium，P2.7）。
+        item = _pick_inventory_item(body, item_id, model_id)
+        return _inventory_from_body(item_id, model_id, item)
 
     def list_inventory(self, auth, item_ids: list[int]) -> list[InventoryDTO]:
         self.require(auth, Capability.INVENTORY_READ)
@@ -397,6 +400,17 @@ def _order_detail_from_dict(o: dict, *, allow_pii: bool):
         recipient_address=addr,
         raw={k: v for k, v in o.items() if k != "recipient_address"},
     )
+
+
+def _pick_inventory_item(body: dict, item_id, model_id) -> dict:
+    """从 get_item_base_info 响应包络中取出对应 item 条目（无 item_list 时回退整包）。"""
+    entries = body.get("item_list") or body.get("item") or []
+    if not entries:
+        return body
+    for it in entries:
+        if it.get("item_id") == item_id and (model_id is None or it.get("model_id") == model_id):
+            return it
+    return entries[0]
 
 
 def _inventory_from_body(item_id, model_id, body: dict) -> InventoryDTO:
