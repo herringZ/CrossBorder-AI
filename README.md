@@ -119,6 +119,20 @@ curl http://localhost:8000/health
 
 阶段 0 进行中。各任务的真实进展以 [`docs/TASKS.md`](docs/TASKS.md) 状态表为准；未达成事项不会标记为达成。
 
+### 6.1 MCP 只读业务工具（P2.6-006）
+
+Remote MCP Server（`mcp/`，`mcp==2.3.0`）在 `system_ping` 之外新增 **6 个只读业务工具**：
+`list_stores` / `list_products` / `get_product` / `list_orders` / `get_order` / `get_inventory`。
+
+- **分层**：`DSH Agent → MCP Server → 内部只读业务 REST API（/api/v1/stores…）→ CatalogQueryService → Adapter`；
+  MCP **不直连数据库、不自带业务逻辑**，与 Web 共用业务 Service 层。
+- **安全**：Agent→MCP 用 Bearer `MCP_TOKEN`；MCP→后端用服务端凭证 `BIZ_API_TOKEN`（org 由后端解析，工具无 org 参数）；
+  店铺权限/组织隔离/能力门控由后端强制；买家 PII 默认脱敏；不返回 token/secret；**无写工具、无 execute/SQL/HTTP 绕过**。
+- **接入**：复用 `dsh/mcp-bundle-example`（`mcp__demo__<tool>`），DSH 配置 + 健康检查 + 认证失败处理 + 演示见
+  [`docs/MCP_TOOLS.md`](docs/MCP_TOOLS.md) §12；验收见 [`docs/P2_6_006_ACCEPTANCE.md`](docs/P2_6_006_ACCEPTANCE.md)。
+- **验证**：协议 9/9 + DSH 同款 SDK 4/4 + 业务契约 19/19 + 真实后端集成（MCP→REST→Service→Mock Adapter）16/16。
+- **状态**：实现完成；**真实 Shopee / MySQL8 / Redis = NOT VERIFIED**（Mock 平台客户端 + SQLite）；**未进入 Phase 3**。
+
 ---
 
 © CrossBorder AI — 阶段 0 技术验证，内部文档。

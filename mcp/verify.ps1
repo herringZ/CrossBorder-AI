@@ -40,6 +40,12 @@ try {
   & $py (Join-Path $here 'tests\verify_mcp.py')
   $code = $LASTEXITCODE
 
+  if ($code -eq 0) {
+    Write-Host "`n===== [C] Read-only biz tools contract verification (tests/verify_biz_tools.py) ====="
+    & $py (Join-Path $here 'tests\verify_biz_tools.py')
+    if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE }
+  }
+
   if ($code -eq 0 -and $env:DSH_NODE_EXECUTABLE) {
     Write-Host "`n===== [B] DSH-equivalent client probe (tests/dsh_client_probe.cjs, @modelcontextprotocol/client 2.2.0) ====="
     $start = [System.Diagnostics.ProcessStartInfo]::new($env:DSH_NODE_EXECUTABLE)

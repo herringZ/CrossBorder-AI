@@ -1,9 +1,10 @@
-# MCP 工具文档（CrossBorder AI · 阶段 0 / T002）
+# MCP 工具文档（CrossBorder AI）
 
-> 对应任务：T002 Remote MCP 技术验证（`system_ping`）
-> 服务实现：`mcp/server/`（Python 3.11 + 官方 MCP Python SDK `mcp==2.3.0`）
-> 目标 DSH：`@deepseek-ai/dsh` 0.2.2-rc.5，`@deepseek-ai/dsh-mcp-client` 0.2.2-rc.5（`transport: streamable-http`）
-> 状态：**本地已真实运行并验证（8/8 检查通过）；DSH 侧接入未在本环境执行**（见 §7，禁止视为已联调）。
+> 对应任务：T002 Remote MCP 技术验证（`system_ping`）+ **P2.6-006 MCP 只读业务工具 + DSH 集成**
+> 服务实现：`mcp/server/`（官方 MCP Python SDK `mcp==2.3.0`，Python ≥3.10）
+> 目标 DSH：`@deepseek-ai/dsh` 0.2.2-rc.5，`@deepseek-ai/dsh-mcp-client`（`transport: streamable-http`）
+> 状态：**本地协议 + 只读业务工具契约已真实验证；MCP→真实后端 REST→Service→Mock Adapter 集成已真实验证；
+> 真实 Shopee / MySQL8 / Redis = NOT VERIFIED**。DSH 受控会话端到端见 §e2e；P2.6-006 只读业务工具见 §12。
 
 ---
 
@@ -12,7 +13,7 @@
 | 项 | 值 |
 |---|---|
 | 服务名 `serverInfo.name` | `crossborder-ai-mcp` |
-| 版本 `serverInfo.version` | `0.1.0` |
+| 版本 `serverInfo.version` | `0.2.0` |
 | 传输 | MCP Streamable HTTP（`POST/GET/DELETE /mcp`，`json_response=true`） |
 | 默认监听 | `http://127.0.0.1:8000/mcp`（可用 `MCP_HOST`/`MCP_PORT` 覆盖） |
 | 健康检查 | `GET /health`（免认证，仅存活探测，不暴露工具） |
@@ -23,11 +24,18 @@
 
 ## 2. 工具清单
 
-| 工具名 | 说明 |
-|---|---|
-| `system_ping` | 返回 Remote MCP 服务状态与版本，用于连通性/工具发现/调用验证 |
+| 工具名 | 说明 | 只读 |
+|---|---|---|
+| `system_ping` | 返回 Remote MCP 服务状态与版本，用于连通性/工具发现/调用验证 | — |
+| `list_stores` | 当前认证租户的店铺列表（P2.6-006） | ✅ |
+| `list_products` | 商品列表（分页/状态/ID/关键词过滤） | ✅ |
+| `get_product` | 商品详情 | ✅ |
+| `list_orders` | 订单列表（时间窗 ≤15 天；买家 PII 默认脱敏） | ✅ |
+| `get_order` | 订单详情（买家 PII 默认脱敏） | ✅ |
+| `get_inventory` | 库存详情（按 item_id，可选 model_id） | ✅ |
 
-（当前仅此一个测试工具；后续业务工具在同文件追加表格与章节。）
+> 6 个只读业务工具的完整规范（用途/参数 Schema/边界/身份认证/组织隔离/店铺权限/统一错误/
+> 结构化返回/请求追踪/超时/DSH 演示）见 **§12（P2.6-006）**。本节起为 `system_ping` 历史说明。
 
 ### 2.1 `system_ping`
 
@@ -317,3 +325,171 @@ desktop/package.json      SHA256=E74BFEE374111446781BAEB634083BC0F6D54C2BFF630DC
 - 订单买家 PII 默认脱敏；未脱敏需审批（`CapabilityRequiresApprovalError`），MCP 不提供绕过。
 - 跨租户/权限由服务端 `TenantContext` 强制，MCP 不信任客户端租户标识（Brief 约束 7）。
 - 所有结果标注 `mock:true`/MOCK；**Mock 通过 ≠ 真实平台成功**。
+
+---
+
+## 12. P2.6-006 只读业务工具（MCP → 内部业务 REST API → Service 层）
+
+> 状态：**已实现并经真实集成验证（Mock 平台客户端 + SQLite）；真实 Shopee / MySQL8 / Redis = NOT VERIFIED**。
+> 服务实现：`mcp/server/biz_client.py`（内部 API 客户端）、`mcp/server/biz_tools.py`（6 工具 + 注册）。
+> 交付：`docs/P2_6_006_ACCEPTANCE.md`。
+
+### 12.1 架构与边界（强制）
+
+```
+DSH Agent
+  └─(MCP Streamable HTTP + Bearer MCP_TOKEN)─▶ MCP Server (mcp/server)
+        └─(HTTP + Bearer BIZ_API_TOKEN, X-Request-Id)─▶ 后端只读业务 REST API (/api/v1/stores...)
+              └─ CatalogQueryService ─▶ Store/Org 权限校验 ─▶ ShopeeShopAdapter ─▶ (Mock)ShopeeClient
+```
+
+- **经业务 Service / 内部 API 调用**：MCP 工具全部走 `BizApiClient` → 后端 REST（`/api/v1`），
+  复用 `CatalogQueryService`/Adapter；**MCP 不直连数据库、不重复实现业务逻辑**（工程约束「Web 与 MCP 共用业务 Service 层」）。
+- **组织隔离（服务端定 org）**：工具签名**不含 org / organization_id**。上游身份为 MCP Server 的**服务端凭证**
+  `BIZ_API_TOKEN`（后端 JWT），由后端 SEC-1 实时解析权威 `TenantContext`/org。**Agent 无法传 org 切换租户**。
+- **店铺权限**：仅透传路径 `store_id`，后端强制 store 属当前 org（跨租户 **403**、不存在 **404**），
+  平台调用绑定该店 `shop_id`，商品/订单/SKU ID 无法跨店。
+- **能力门控与 PII**：能力未授予/未验证/禁用 → **403 `capability_not_supported`**；订单买家 PII **默认脱敏**；
+  不返回 token/secret/内部加密字段。
+- **只读**：仅 GET；无写工具，无通用 `execute`/SQL/任意 HTTP 绕过（禁止 Phase 3 写能力）。
+
+### 12.2 统一结构化返回信封（JSON 文本内容块）
+
+成功：
+```json
+{ "ok": true, "tool": "list_products", "request_id": "<uuid>",
+  "source": "internal-business-api", "mock": true,
+  "data": { "items": [ ... ], "page": { "more": true, "next_offset": 2, "total_count": 2, "mock": true } } }
+```
+失败（统一错误，机器可读）：
+```json
+{ "ok": false, "tool": "list_products", "request_id": "<uuid>", "source": "internal-business-api",
+  "error": { "code": "not_found", "message": "商品不存在", "http_status": 404 } }
+```
+- `data` 为后端业务投影（字段见 §5.7）；列表工具 `page.mock=true` 时信封顶层 `mock=true`。
+- `request_id` 每次调用生成，作为 `X-Request-Id` 发往后端并回填信封（跨 MCP→REST 追踪）。
+
+### 12.3 工具规范（用途 / 参数 Schema / 边界 / 返回）
+
+> 以下为 `tools/list` 实际生成的 `inputSchema` 要点（由函数签名 + Pydantic 约束派生）。
+> **所有工具均无 org 参数**；`store_id` 必填且 `minimum:1`，由服务端校验收属。
+
+| 工具 | 用途 | 必填参数 | 可选参数（边界） | 返回 `data` |
+|---|---|---|---|---|
+| `list_stores` | 当前租户店铺列表 | — | — | `{items:[Store],total}` |
+| `list_products` | 商品列表 | `store_id` | `offset`(≥0,默认0)、`page_size`(1..100,默认20)、`item_status`(逗号分隔,默认NORMAL)、`item_id`(≥1)、`keyword`(≤200,当前页内) | `{items:[ProductSummary],page}` |
+| `get_product` | 商品详情 | `store_id`,`product_id`(≥1) | — | `ProductDetail` |
+| `list_orders` | 订单列表 | `store_id` | `time_range_field`(create_time/update_time)、`time_from`/`time_to`(Unix 秒,≥0,**窗口 ≤15 天**)、`page_size`(1..100)、`cursor`、`order_status` | `{items:[{order_sn,order_status}],page}` |
+| `get_order` | 订单详情 | `store_id`,`order_id`(SN,1..64) | — | `OrderDetail`（`recipient_address.masked=true`） |
+| `get_inventory` | 库存详情 | `store_id`,`item_id`(≥1) | `model_id`(≥1) | `InventoryItem`（保留原始 id/status） |
+
+示例 schema（`list_products` 关键片段，实际 `tools/list` 返回）：
+```json
+{ "type": "object",
+  "properties": {
+    "store_id": { "type": "integer", "minimum": 1, "description": "Store id. Must belong to the authenticated tenant (server-enforced)." },
+    "offset":    { "type": "integer", "minimum": 0, "default": 0 },
+    "page_size": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+    "item_status": { "type": ["string","null"], "default": null },
+    "item_id": { "type": ["integer","null"], "minimum": 1, "default": null },
+    "keyword": { "type": ["string","null"], "maxLength": 200, "default": null }
+  },
+  "required": ["store_id"] }
+```
+
+### 12.4 统一错误映射（MCP 客户端从后端 `{detail,code}` 透传/映射）
+
+| 场景 | `error.code` | `http_status` |
+|---|---|---|
+| 未配置 `BIZ_API_TOKEN`（fail-closed，不发起匿名请求） | `biz_api_not_configured` | `null` |
+| 未认证/凭证失效 | `unauthorized` / `credential_unavailable` | 401 |
+| 跨租户/权限不足 | `forbidden` / `permission_denied` / `capability_not_supported` / `capability_requires_approval` | 403 |
+| 店铺/商品/订单不存在 | `not_found` | 404 |
+| 店铺未授权 | `store_not_authorized` | 409 |
+| 参数/时间窗非法 | `validation_error` | 422 |
+| 上游限流 | `rate_limited` | 429 |
+| 上游超时 | `upstream_timeout` | 504 |
+| 上游不可达/异常 | `upstream_unavailable` / `upstream_error` | 502/503 |
+
+> 优先采用后端返回的 `code`；无 code 时按 HTTP 状态映射。错误信息不含堆栈/SQL/密钥/token。
+
+### 12.5 请求追踪 / 超时 / 边界
+
+- **追踪**：每次工具调用生成 `request_id`（UUID hex）→ `X-Request-Id` 请求头 → 回填信封；后端访问日志可据此串联。
+- **超时**：`BIZ_API_TIMEOUT`（默认 10s）；超时 → `upstream_timeout`（fail-closed，不伪造成功）。
+- **边界**：分页 `page_size` 1..100（schema 强制）；订单时间窗 ≤15 天（后端 422）；`keyword` ≤200；`store_id/item_id/product_id/model_id ≥1`。
+
+### 12.6 安全不变量（MCP 侧）
+
+- **不返回** access_token / secret / 内部加密字段；仅透传后端已脱敏业务投影。
+- **不返回明文买家 PII**：订单收件人默认 `masked=true`（占位），无明文参数可开启。
+- **无写能力、无绕过**：仅注册 6 个 GET 工具；注册表经测试校验不含 write/execute/sql/http 类工具。
+- **租户隔离在服务端**：MCP 不信任客户端租户标识，org 由服务端凭证解析。
+
+### 12.7 DSH 侧接入（配置 + 健康检查 + 工具调用验证 + 认证失败处理 + 演示）
+
+> 复用 `dsh/mcp-bundle-example/`（配置型 bundle，插入 `@deepseek-ai/dsh-mcp-client`）。
+> DSH 只连 MCP Server（`MCP_TOKEN`）；`BIZ_API_*` 是 **MCP Server 自身**访问后端所用的服务端配置。
+> 以下演示依赖后端 Mock 平台客户端与种子数据：**MOCK / NOT VERIFIED（真实 Shopee）**。
+
+**(a) 启动 MCP Server（终端 A）**
+```powershell
+$env:MCP_TOKEN='<mcp-bearer-token>'
+$env:BIZ_API_BASE_URL='http://127.0.0.1:8001'   # 后端只读业务 REST API
+$env:BIZ_API_TOKEN='<backend-jwt>'              # 服务端凭证；org 由后端解析
+powershell -File E:\Project\crossborder-ai\mcp\run_server.ps1
+```
+
+**(b) 健康检查**
+```powershell
+curl http://127.0.0.1:8000/health
+# 期望 200：{"status":"ok","auth":"exempt"}
+```
+
+**(c) 安装 bundle 并做工具调用验证**
+1. Plugins → Add plugin → 选择 `E:\Project\crossborder-ai\dsh\mcp-bundle-example`
+   （或 `plugin_manager` → `install_bundle` → `target = ...\dsh\mcp-bundle-example`）；
+2. 新会话应出现 `mcp__demo__*` 工具（7 个：system_ping + 6 只读业务工具）；
+3. 调用 `mcp__demo__system_ping` → `status=ok`、`version=0.2.0`；调用失败见 (d)。
+
+**(d) 认证失败处理**
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| `/mcp` 返回 401（`code=-32001`） | 缺/错 `MCP_TOKEN` | 统一 Server 与 DSH 环境的 `MCP_TOKEN` |
+| `/mcp` 返回 503 | Server 端未设置 `MCP_TOKEN` | 启动前设置 `MCP_TOKEN`（fail-closed） |
+| 业务工具 `{ok:false,error.code:"biz_api_not_configured"}` | Server 未配置 `BIZ_API_TOKEN` | 启动 MCP Server 时配置后端凭证 |
+| `{ok:false,error.code:"upstream_unavailable"/"upstream_timeout"}` | 后端不可达/超时 | 检查 `BIZ_API_BASE_URL`、`BIZ_API_TIMEOUT` |
+| bundle 激活失败（`failOnStartupError:true`） | 首连/工具同步失败 | 修正 url/token 后重启会话（预期保护） |
+
+**(e) 商品 / 订单 / 库存 实际演示（MOCK）**
+```
+mcp__demo__list_stores                                  -> 取一个 store_id（如 101）
+mcp__demo__list_products  { "store_id": 101 }           -> 商品 items[].item_id（如 1,2）
+mcp__demo__get_product    { "store_id": 101, "product_id": 1 }
+mcp__demo__list_orders    { "store_id": 101 }           -> 订单 SN1/SN2
+mcp__demo__get_order      { "store_id": 101, "order_id": "SN1" }   -> recipient_address.masked=true
+mcp__demo__get_inventory  { "store_id": 101, "item_id": 1 }
+```
+预期：均返回 `{ok:true,...,data}`；订单买家 PII 为 `***MASKED***`（无明文）。**以上为 Mock 数据，真实 Shopee = NOT VERIFIED。**
+
+### 12.8 本地验证与真实集成结果（真实运行，非伪造）
+
+| 验证 | 命令 | 结果 |
+|---|---|---|
+| 协议 + 工具发现（system_ping） | `mcp\verify.ps1` → tests/verify_mcp.py | **9/9 PASS**（tools/list = 7 工具） |
+| DSH 同款 SDK 客户端 | verify.ps1 [B]（`@modelcontextprotocol/client`） | **4/4 PASS**（发现 7 工具、调用 system_ping） |
+| 只读业务工具契约（Fake 内部 API） | `tests/verify_biz_tools.py` | **19/19 PASS**（含 403/404/500/超时/追踪/无 org/fail-closed/无写工具） |
+| MCP→真实后端 REST→Service→Mock Adapter | `mcp\verify_biz_live.ps1` | **16/16 PASS**（列表/详情/PII 脱敏/404/跨租户 403/无 secret 泄露/追踪） |
+
+> `verify_biz_live.py` 起真实后端（backend venv，种子 SQLite + MockShopeeClient）与真实 MCP Server（mcp venv），
+> 用 MCP Python SDK 通过 Streamable HTTP 驱动。**真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
+
+---
+
+## 13. 未验证 / NOT VERIFIED（P2.6-006）
+
+- **真实 Shopee Open Platform**（真实商品/订单/库存读取、真实限流/重试）：Mock，**NOT VERIFIED**。
+- **真实 MySQL8 / Redis / Celery**：本机未起；集成验证用 SQLite + Mock，**NOT VERIFIED**。
+- **MCP 调用方身份→后端 JWT 的多身份透传**：当前为「服务端服务凭证（单一 org）」模型；按 DSH 会话逐用户映射为后续工作，**未实现**。
+- **共享 desktop GUI profile 内的端到端**：未写入（隔离 profile `p1e2e` 已达成，见 §e2e）；**共享会话未验证**。

@@ -7,3 +7,5 @@ __pycache__/
 .mcp-server.err.log
 smoke.log
 e2e-run.err.log
+.live_backend.log
+.live_mcp.log

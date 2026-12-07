@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "DSH MCP 客户端示例",
-    "description": "为单个远程 MCP server 挂载 MCP 客户端；其工具以 mcp__<serverName>__<tool> 暴露。",
+    "title": "DSH MCP 客户端示例（CrossBorder AI）",
+    "description": "为 CrossBorder AI 远程 MCP server 挂载 MCP 客户端；工具以 mcp__<serverName>__<tool> 暴露（system_ping + 只读业务工具 list_stores/list_products/get_product/list_orders/get_order/get_inventory）。",
     "detail": "docs/DETAIL.md"
   }
 }

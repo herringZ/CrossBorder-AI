@@ -26,9 +26,10 @@ from datetime import datetime, timezone
 from mcp.server.mcpserver import MCPServer
 
 from .auth import BearerAuthASGI
+from .biz_tools import register_biz_tools
 
 SERVICE_NAME = "crossborder-ai-mcp"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 PROTOCOL = "mcp-streamable-http"
 STARTED_AT = time.time()
 
@@ -41,8 +42,11 @@ mcp = MCPServer(
     name=SERVICE_NAME,
     version=SERVER_VERSION,
     instructions=(
-        "CrossBorder AI remote MCP server (phase-0 technical validation). "
-        "Use system_ping to confirm connectivity, service status and version."
+        "CrossBorder AI remote MCP server. Use system_ping to confirm connectivity and "
+        "version. Read-only business tools (list_stores, list_products, get_product, "
+        "list_orders, get_order, get_inventory) query the internal business REST API "
+        "(shared Service layer). The organization is resolved server-side from the MCP "
+        "service credential; no org parameter is accepted. All business tools are read-only."
     ),
 )
 
@@ -76,6 +80,12 @@ async def system_ping(detail: bool = False) -> dict:
             "started_at": datetime.fromtimestamp(STARTED_AT, timezone.utc).isoformat(),
         }
     return result
+
+
+# Register the read-only business tools (P2.6-006). They call the internal
+# business REST API via server.biz_client — no direct DB access, no business
+# logic duplicated in MCP.
+register_biz_tools(mcp)
 
 
 def build_app():

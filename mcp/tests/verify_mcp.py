@@ -7,9 +7,10 @@ Checks, against the real HTTP endpoint:
   3. POST /mcp with wrong token        -> 401
   4. MCP initialize handshake          -> serverInfo
   5. tools/list discovery              -> contains system_ping
-  6. tools/call system_ping            -> status ok + version
-  7. tools/call unknown tool           -> isError = True (abnormal return)
-  8. malformed JSON-RPC body           -> error response
+  6. tools/list discovery              -> contains 6 read-only biz tools (P2.6-006)
+  7. tools/call system_ping            -> status ok + version
+  8. tools/call unknown tool           -> isError = True (abnormal return)
+  9. malformed JSON-RPC body           -> error response
 
 Exit code 0 only if every check passes.
 Env:
@@ -93,6 +94,9 @@ async def main() -> None:
                 tools = await session.list_tools()
                 names = [t.name for t in tools.tools]
                 check("tools/list discovery contains system_ping", "system_ping" in names, f"tools={names}")
+                biz = {"list_stores", "list_products", "get_product", "list_orders", "get_order", "get_inventory"}
+                check("tools/list discovery contains 6 read-only biz tools", biz.issubset(set(names)),
+                      f"missing={sorted(biz - set(names))}")
                 for t in tools.tools:
                     if t.name == "system_ping":
                         schema = _attr(t, "inputSchema", "input_schema", default={})

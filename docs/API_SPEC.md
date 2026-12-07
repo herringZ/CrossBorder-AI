@@ -149,6 +149,26 @@
 - **错误映射**：越权/跨租户 403 `forbidden`；店铺不存在/资源不存在 404 `not_found`；店铺未授权 409 `store_not_authorized`；凭证缺失/失效 401 `credential_unavailable`；能力不满足 403 `capability_not_supported`；参数/时间窗非法 422 `validation_error`；上游限流 429 `rate_limited`；上游超时/抖动 503 `upstream_unavailable`。
 - **只读保证**：业务路由仅 GET；POST/PUT/DELETE/PATCH → 405。
 
+## 5.8 MCP 只读工具映射（P2.6-006）
+
+> MCP Server（`mcp/server`）通过**内部只读业务 REST API（本规范 §5.7）**对外提供 6 个 MCP 只读工具；
+> 复用同一 Service 层，MCP **不直连 DB、不自带业务逻辑**。组织隔离/店铺权限/PII/能力门控均由后端强制。
+
+| MCP 工具 | 调用的后端 REST | 说明 |
+|---|---|---|
+| `list_stores` | `GET /api/v1/stores` | 当前租户店铺 |
+| `list_products` | `GET /api/v1/stores/{store_id}/products` | 商品列表 |
+| `get_product` | `GET /api/v1/stores/{store_id}/products/{product_id}` | 商品详情 |
+| `list_orders` | `GET /api/v1/stores/{store_id}/orders` | 订单列表（≤15 天，PII 脱敏） |
+| `get_order` | `GET /api/v1/stores/{store_id}/orders/{order_id}` | 订单详情（PII 脱敏） |
+| `get_inventory` | `GET /api/v1/stores/{store_id}/inventory/{item_id}` | 库存详情（可选 model_id） |
+
+- **认证**：Agent→MCP 用 Bearer `MCP_TOKEN`；MCP→后端用**服务端凭证** `BIZ_API_TOKEN`（后端 JWT，org 由后端解析）。
+  MCP 工具**无 org 参数**，Agent 无法切换租户；店铺归属由后端校验（跨租户 403 / 不存在 404）。
+- **返回**：统一结构化信封 `{ok,tool,request_id,source,data|error}`；错误沿用本规范 `code`（not_found/forbidden/...），
+  超时映射 `upstream_timeout`；`request_id` 经 `X-Request-Id` 透传用于追踪。
+- 工具契约详见 `docs/MCP_TOOLS.md` §12，验收见 `docs/P2_6_006_ACCEPTANCE.md`。**真实 Shopee/MySQL8/Redis = NOT VERIFIED。**
+
 ## 6. 店铺授权状态机
 
 ```
@@ -222,6 +242,7 @@ AUTHORIZED ──revoke──> REVOKED ──reauth──> AUTHORIZING
 > 自动核对：`python scripts/ci/check_api_spec.py`（校验上述路径/方法存在于 `app.routes` 且本文含对应路径）。
 
 ## 11. 未实现 / NOT VERIFIED
+- **MCP 只读业务工具（P2.6-006）**：**已实现**（见 §5.8；`list_stores/list_products/get_product/list_orders/get_order/get_inventory`）；经内部只读业务 REST API（§5.7）调用，复用 Service 层。真实后端集成以 **Mock 平台客户端 + SQLite** 验证（`mcp/tests/verify_biz_live.py` 16/16）；**真实 Shopee / MySQL8 / Redis = NOT VERIFIED**。
 - **商品/订单/库存只读业务 API（P2.6-BIZ）**：**已实现**（见 §5.7；`backend/tests/test_biz_api.py` 26 项）；真实 Shopee / 真实 MySQL8/Redis 运行 **NOT VERIFIED**（无 Docker/无凭证）。
 - **PII 导出/删除受控 API（SEC-P2）**：**已实现**（P2.6-003，见 §5.6；单测覆盖）；真实 MySQL8/Redis 运行 **NOT VERIFIED**。
 - **标准分页（limit/offset）**：约定存在，stores/approvals 列表尚未接入。

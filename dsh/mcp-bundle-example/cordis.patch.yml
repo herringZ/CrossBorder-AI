@@ -1,5 +1,7 @@
 # Config-only bundle patch: inserts the shipped MCP client plugin row.
-# Replace url with the real remote MCP endpoint (T002: system_ping server).
+# Points at the CrossBorder AI Remote MCP server (system_ping + read-only biz tools:
+#   list_stores / list_products / get_product / list_orders / get_order / get_inventory).
+# Tools are exposed to the agent as  mcp__<serverName>__<tool>  (here: mcp__demo__<tool>).
 # For a local stdio server use:
 #   transport: stdio
 #   command: python
@@ -11,7 +13,8 @@
         serverName: demo
         transport: streamable-http
         url: http://127.0.0.1:8000/mcp
-        # T002 server enforces a Bearer token (MCP_TOKEN). Referenced at runtime, not stored here.
+        # MCP server enforces a Bearer token (MCP_TOKEN) at /mcp. Referenced at runtime, never stored here.
+        # Auth failure surface: missing/wrong token -> HTTP 401 (tool/list not exposed). Fail-closed.
         headers:
           Authorization: !!js '`Bearer ${process.env.MCP_TOKEN}`'
         failOnStartupError: true
