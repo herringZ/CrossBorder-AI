@@ -14,10 +14,13 @@ $ErrorActionPreference = 'Continue'
 
 $repo = Get-RepoRoot
 $results = [ordered]@{}
+# Use the current PowerShell host executable for child runs (pwsh may be absent on some
+# hosts). Each verify_*.ps1 calls `exit`, so it must run in a CHILD process, not in-process.
+$psExe = (Get-Process -Id $PID).Path
 function Run-One($name, [string[]]$argList) {
     Write-Host ""
     Write-Host ("===== {0} =====" -f $name) -ForegroundColor Cyan
-    & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $argList[0]) @($argList[1..($argList.Count-1)]) 2>&1 | Tee-Object -FilePath (Join-Path (Get-LogDir) ("runall_" + $name + ".log"))
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $argList[0]) @($argList[1..($argList.Count-1)]) 2>&1 | Tee-Object -FilePath (Join-Path (Get-LogDir) ("runall_" + $name + ".log"))
     $code = $LASTEXITCODE
     $results[$name] = switch ($code) { 0 { 'PASS' } 1 { 'FAIL' } 2 { 'NOT VERIFIED' } default { "EXIT $code" } }
 }

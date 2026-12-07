@@ -117,8 +117,13 @@ function Resolve-Python312([string]$PythonExe) {
     $candidates = @()
     if ($PythonExe) { $candidates += $PythonExe }
     if ($env:CB_PYTHON312) { $candidates += $env:CB_PYTHON312 }
-    $bundled = Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
-    $candidates += $bundled
+    # DSH bundled runtimes: path differs across harness versions. Probe the known layouts.
+    $bundledCandidates = @(
+        (Join-Path $env:USERPROFILE '.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\runtime\primary-runtime\dependencies\python\python.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\DeepSeek Harness\resources\app.asar\dsh\runtime\primary-runtime\dependencies\python\python.exe')
+    )
+    foreach ($b in $bundledCandidates) { if ($b) { $candidates += $b } }
     foreach ($c in $candidates) {
         if ($c -and (Test-Path $c)) {
             $v = (& $c --version 2>&1) -join ' '

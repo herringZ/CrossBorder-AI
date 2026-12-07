@@ -5,6 +5,8 @@
     - start beat, assert schedule (pii-cleanup-daily @03:00) and "beat: Starting" in log
     - retry + idempotency via a standalone probe app on the same real Redis broker
     - PII cleanup DEFAULT-OFF (skipped) and ENABLED (deidentifies expired row) against real MySQL
+    - TENANT ISOLATION (P2.7-001): two seeded tenants driven through a REAL worker that uses the
+      app's real TenantScopedRepository; asserts no cross-tenant store read leaks
 
 .DESCRIPTION
   Self-contained: starts the local redis-server (Windows build) and mysqld (from the verified
@@ -82,7 +84,7 @@ $env:PYTHONPATH = $backend
 $fail = 0
 try {
     # (1) app worker + real async task
-    Write-Host "[celery] (1/5) starting app worker and triggering real async ping task"
+    Write-Host "[celery] (1/6) starting app worker and triggering real async ping task"
     $workerLog = Join-Path $logDir 'celery-app-worker.log'
     $procs['worker'] = Start-Process -FilePath $PythonExe -ArgumentList @('-m','celery','-A','app.celery_app.celery_app','worker','--loglevel=info','--pool=solo') -WorkingDirectory $backend -RedirectStandardOutput $workerLog -RedirectStandardError "$workerLog.err" -PassThru -WindowStyle Hidden
     Push-Location $repo
@@ -91,7 +93,7 @@ try {
     Pop-Location
 
     # (2) beat + schedule
-    Write-Host "[celery] (2/5) starting beat and asserting schedule + startup marker"
+    Write-Host "[celery] (2/6) starting beat and asserting schedule + startup marker"
     $beatLog = Join-Path $logDir 'celery-beat.log'
     $procs['beat'] = Start-Process -FilePath $PythonExe -ArgumentList @('-m','celery','-A','app.celery_app.celery_app','beat','--loglevel=info') -WorkingDirectory $backend -RedirectStandardOutput "$beatLog.out" -RedirectStandardError $beatLog -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 8
@@ -100,7 +102,7 @@ try {
     Pop-Location
 
     # (3) retry + idempotency probe
-    Write-Host "[celery] (3/5) retry + idempotency (probe app on real redis broker)"
+    Write-Host "[celery] (3/6) retry + idempotency (probe app on real redis broker)"
     # Force probe worker+client onto the SAME broker/result db (db0) so result retrieval matches.
     $env:CELERY_BROKER_URL = "redis://127.0.0.1:$RedisPort/0"
     $env:CELERY_RESULT_BACKEND = "redis://127.0.0.1:$RedisPort/0"
@@ -111,7 +113,7 @@ try {
     Pop-Location
 
     # (4) PII cleanup DEFAULT OFF (real MySQL)
-    Write-Host "[celery] (4/5) PII cleanup DEFAULT-OFF (seed expired row via migrator, run via app account)"
+    Write-Host "[celery] (4/6) PII cleanup DEFAULT-OFF (seed expired row via migrator, run via app account)"
     $env:DATABASE_URL = $env:MIGRATOR_DATABASE_URL
     Push-Location $backend
     & $PythonExe (Join-Path $probes 'pii_cleanup_probe.py') seed; if ($LASTEXITCODE -ne 0) { $fail = 1 }
@@ -124,11 +126,27 @@ try {
     Pop-Location
 
     # (5) PII cleanup ENABLED (real MySQL)
-    Write-Host "[celery] (5/5) PII cleanup ENABLED (PII_CLEANUP_ENABLED=true + PII_LEGAL_ACK)"
+    Write-Host "[celery] (5/6) PII cleanup ENABLED (PII_CLEANUP_ENABLED=true + PII_LEGAL_ACK)"
     $env:PII_CLEANUP_ENABLED = 'true'
     $env:PII_LEGAL_ACK = 'infra-verify-legal-ack'
     Push-Location $backend
     & $PythonExe (Join-Path $probes 'pii_cleanup_probe.py') run; if ($LASTEXITCODE -ne 0) { $fail = 1 }
+    Pop-Location
+
+    # (6/6) TENANT ISOLATION under real worker + real MySQL (P2.7-001)
+    # Seeds two tenants via MIGRATOR, then runs probe tasks through a REAL worker that uses
+    # the app's real TenantScopedRepository, asserting no cross-tenant read leaks.
+    Write-Host "[celery] (6/6) tenant isolation under real worker (P2.7-001)"
+    $env:TENANT_PROBE_STATE = Join-Path $logDir 'tenant_probe_state.json'
+    $env:DATABASE_URL = $env:MIGRATOR_DATABASE_URL
+    Push-Location $backend
+    & $PythonExe (Join-Path $probes 'celery_tenant_probe_client.py') seed; if ($LASTEXITCODE -ne 0) { $fail = 1 }
+    Pop-Location
+    $env:DATABASE_URL = "mysql+pymysql://crossborder_app:apppass@127.0.0.1:$MySqlPort/crossborder?charset=utf8mb4"
+    $tenantLog = Join-Path $logDir 'celery-tenant-worker.log'
+    $procs['tenantworker'] = Start-Process -FilePath $PythonExe -ArgumentList @('-m','celery','-A','celery_tenant_probe_app','worker','--loglevel=info','--pool=solo','-Q','infra_tenant','-n','tenant@%h') -WorkingDirectory $probes -RedirectStandardOutput $tenantLog -RedirectStandardError "$tenantLog.err" -PassThru -WindowStyle Hidden
+    Push-Location $probes
+    & $PythonExe 'celery_tenant_probe_client.py' run; if ($LASTEXITCODE -ne 0) { $fail = 1 }
     Pop-Location
 } finally {
     Write-Host "[celery] stopping workers/beat"
@@ -137,5 +155,5 @@ try {
     if ($procs.ContainsKey('mysql')) { Wait-TcpPortClosed '127.0.0.1' $MySqlPort 20 | Out-Null }
 }
 
-if ($fail -eq 0) { Write-Host "[celery] RESULT: PASS - real worker/beat/async-task/retry/idempotency + PII cleanup default-off/enabled verified"; exit 0 }
+if ($fail -eq 0) { Write-Host "[celery] RESULT: PASS - real worker/beat/async-task/retry/idempotency + PII cleanup default-off/enabled + tenant isolation verified"; exit 0 }
 else { Write-Host "[celery] RESULT: FAIL"; exit 1 }

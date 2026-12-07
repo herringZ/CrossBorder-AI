@@ -11,9 +11,9 @@
 | 脚本 | 验证内容 | 依赖 |
 |---|---|---|
 | `verify_python312.ps1` | 真实 Python 3.12 venv + 安装 backend 依赖 + 跑 `backend` 与 `qa` 两套 pytest | Python 3.12（可自动用 DSH 内置 3.12） |
-| `verify_mysql8.ps1` | 真实 MySQL 8.0.x：Alembic 全量迁移(0001→0007)、schema(NOT NULL/索引/FK/租户字段/PII DSR)、`audit_grants.sql`、运行账号 vs 迁移账号分离、`audit_logs` UPDATE/DELETE 必败 | 需要下载 MySQL8 zip（脚本经 BITS 自动下载） |
+| `verify_mysql8.ps1` | 真实 MySQL 8.0.x：Alembic 全量迁移(0001→HEAD，自动识别；当前 0008，后续自动纳入 0009 设备配对)、schema(NOT NULL/索引/FK/全部租户表 organization_id/PII DSR/设备配对表)、`audit_grants.sql`、运行账号 vs 迁移账号分离、`audit_logs` UPDATE/DELETE 必败 | 需要下载 MySQL8 zip（脚本经 BITS 自动下载） |
 | `verify_redis.ps1` | 真实 Redis：连接/缓存读写/分布式锁/多实例 SETNX 去重/断连与恢复 | 需要下载 Redis Windows 版（GitHub 较慢） |
-| `verify_celery_beat.ps1` | 真实 Celery Worker + Beat：真实异步任务、beat 调度断言、重试、幂等、PII 清理默认关闭/开启后生效 | 需 Redis + MySQL 就绪（先跑上面两个） |
+| `verify_celery_beat.ps1` | 真实 Celery Worker + Beat：真实异步任务、beat 调度断言、重试、幂等、PII 清理默认关闭/开启后生效、**租户隔离（P2.7-001，真实 worker + 真实 MySQL + 应用真实 TenantScopedRepository）** | 需 Redis + MySQL 就绪（先跑上面两个） |
 | `run_all.ps1` | 依次执行以上全部并汇总 | 全部 |
 
 辅助探针（Python）位于 `probes/`；公共函数在 `lib_infra.ps1`（含 BITS 下载、端口等待、Python3.12 解析）。

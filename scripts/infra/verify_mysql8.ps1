@@ -1,9 +1,11 @@
 <#
 .SYNOPSIS
-  Real MySQL 8 verification: run the FULL Alembic migration chain (0001..0007) on a REAL
-  MySQL 8.0 server, then verify schema (NOT NULL / indexes / FK / tenant columns / PII DSR),
-  runtime-vs-migration account separation, and audit_logs UPDATE/DELETE denial for the
-  runtime account (backend/alembic/audit_grants.sql).
+  Real MySQL 8 verification: run the FULL Alembic migration chain (0001..HEAD, auto-detected;
+  currently 0008, will pick up the P2.7-001 0009 device-pairing migration once merged) on a
+  REAL MySQL 8.0 server, then verify schema (NOT NULL / indexes / FK / tenant organization_id
+  across ALL tenant tables / PII DSR / any device-pairing tables), runtime-vs-migration account
+  separation, and audit_logs UPDATE/DELETE denial for the runtime account
+  (backend/alembic/audit_grants.sql).
 
 .DESCRIPTION
   Stands up a portable MySQL 8 Community Server zip (downloaded via BITS) on a non-default
