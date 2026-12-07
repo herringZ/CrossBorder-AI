@@ -116,14 +116,17 @@ def resilient_call(
     for attempt in range(policy.max_attempts):
         try:
             resp = client.call(api_path, method=method, params=params)
+            # L1：错误映射放在 try 内 —— 官方「错误包络」(error 非空) 映射出的
+            # RateLimitError / TransientError 也进入统一重试；其余错误（鉴权/权限/
+            # 参数/未找到等）立即抛出，不重试（fail-closed）。
+            map_error(resp, api_name=api_name)
+            return resp
         except (RateLimitError, TransientError) as exc:
             last_exc = exc
             if attempt < policy.max_attempts - 1:
                 policy.sleep(policy.delay_for(attempt, exc))
                 continue
             raise
-        map_error(resp, api_name=api_name)
-        return resp
     # 理论上不可达；保底 fail-closed
     if last_exc is not None:
         raise last_exc

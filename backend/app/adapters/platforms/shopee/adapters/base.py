@@ -105,12 +105,26 @@ class BaseShopeeAdapter(ShopeeShopAdapter):
         仅影响 ``require_pii`` 门控，不改变基础能力授予。
         """
         approvals = frozenset({Capability.ORDER_READ}) if pii_approved else frozenset()
-        return self.registry.resolve(
+        resolved = self.registry.resolve(
             shop_type=auth.identity.shop_type,
             region=auth.identity.region,
             granted_app_permissions=auth.granted_app_permissions,
             approvals_granted=approvals,
         )
+        # 三层能力模型（契约 §2.3 / ADR-0004，L3）：
+        #   ① 平台支持能力 = CapabilityRegistry 元数据（shop_type/region/verification/enabled）；
+        #   ② 店铺已授权能力 = auth.granted_capabilities（店铺授权快照）∩ ①；
+        #   ③ 操作级审批   = pii_approved（仅影响 require_pii，不影响基础脱敏读）。
+        # L3：granted_capabilities 参与授权（fail-closed）——最终可执行能力必须同时在
+        #   「注册表解析结果」与「店铺授权快照」内；不在快照内 -> 拒绝。防止仅凭 scope
+        #   或 Local 支持就推断可执行；快照为空即视为未授予任何能力（fail-closed）。
+        snapshot = frozenset(auth.granted_capabilities or frozenset())
+        effective = resolved.granted & snapshot
+        reasons = dict(resolved.unsupported_reasons)
+        for cap in resolved.granted - effective:
+            reasons[cap] = "not_in_shop_granted_capabilities"
+        appr = frozenset(resolved.approvals & effective)
+        return CapabilitySet(granted=effective, approvals=appr, unsupported_reasons=reasons)
 
     def require(self, auth: ShopAuthorizationContext, cap: Capability) -> None:
         self.capabilities(auth).require(cap)

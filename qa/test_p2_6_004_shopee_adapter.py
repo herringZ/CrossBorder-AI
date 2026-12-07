@@ -578,3 +578,74 @@ def test_responses_marked_mock():
     page = make_adapter(client=MockShopeeClient()).list_products(
         make_auth(), ProductListQuery(offset=0, page_size=5))
     assert page.raw.get("mock") is True
+
+
+# ---------------------------------------------------------------------------
+# 13) TASK-03 (L2)：Mock calls 记录无明文 access_token / Secret（参数可验证性不受影响）
+# ---------------------------------------------------------------------------
+def test_qa_l2_mock_calls_no_plaintext_credentials():
+    client = MockShopeeClient()
+    make_adapter(client=client).list_products(make_auth(), ProductListQuery(offset=3, page_size=7))
+    call = client.calls[0]
+    assert call["params"]["offset"] == 3 and call["params"]["page_size"] == 7
+    assert "sign=" in call["params"]["_query"]
+    assert ACCESS_TOKEN not in str(client.calls)
+    assert "access_token=***REDACTED***" in call["params"]["_query"]
+
+
+# ---------------------------------------------------------------------------
+# 14) TASK-04 (L1)：官方错误包络中的可重试错误进入统一重试；不可重试不重试
+# ---------------------------------------------------------------------------
+class _EnvScriptClient:
+    def __init__(self, script):
+        self._script = list(script)
+        self.n = 0
+
+    def call(self, api_path, method="GET", params=None):
+        self.n += 1
+        item = self._script[min(self.n - 1, len(self._script) - 1)]
+        return item if isinstance(item, RawResponse) else RawResponse(error=item)
+
+
+def test_qa_l1_envelope_rate_limit_retried_then_raises():
+    c = _EnvScriptClient(["error_rate_limit"])
+    pol = RetryPolicy(max_attempts=3, sleep=lambda d: None)
+    with pytest.raises(RateLimitError):
+        resilient_call(c, "/p", api_name="t", retry=pol)
+    assert c.n == 3
+
+
+def test_qa_l1_envelope_non_retryable_single_call():
+    c = _EnvScriptClient(["error_not_found"])
+    pol = RetryPolicy(max_attempts=3, sleep=lambda d: None)
+    with pytest.raises(NotFoundError):
+        resilient_call(c, "/p", api_name="t", retry=pol)
+    assert c.n == 1
+
+
+# ---------------------------------------------------------------------------
+# 15) TASK-05 (L3)：granted_capabilities 参与授权（fail-closed）+ Local/CB 元数据差异
+# ---------------------------------------------------------------------------
+def test_qa_l3_granted_capabilities_participate_fail_closed():
+    auth = make_auth(permissions=frozenset({"product"}),
+                     granted=frozenset({Capability.ORDER_READ}))
+    cs = make_adapter().capabilities(auth)
+    assert not cs.supports(Capability.PRODUCT_READ)
+    with pytest.raises(CapabilityNotSupportedError):
+        cs.require(Capability.PRODUCT_READ)
+
+
+def test_qa_l3_local_cb_difference_metadata_driven():
+    reg = CapabilityRegistry()
+    meta = reg.get(Capability.INVENTORY_READ)
+    reg.matrix[Capability.INVENTORY_READ] = CapabilityMeta(
+        capability=meta.capability,
+        shop_types=frozenset({ShopType.LOCAL}),
+        regions=frozenset(),
+        required_scopes=meta.required_scopes,
+        required_credentials=meta.required_credentials,
+        verification_status=meta.verification_status,
+        enabled=True,
+    )
+    assert reg.resolve(ShopType.LOCAL, "TW", frozenset({"product"})).supports(Capability.INVENTORY_READ)
+    assert not reg.resolve(ShopType.CROSS_BORDER, "TW", frozenset({"product"})).supports(Capability.INVENTORY_READ)

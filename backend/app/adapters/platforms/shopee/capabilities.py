@@ -37,6 +37,16 @@ class CapabilitySet:
     def granted(self) -> frozenset[Capability]:
         return self._granted
 
+    @property
+    def approvals(self) -> frozenset[Capability]:
+        """已获批访问未脱敏敏感数据的能力集合（只读）。"""
+        return self._approvals
+
+    @property
+    def unsupported_reasons(self) -> dict[Capability, str]:
+        """能力被拒原因快照（只读拷贝）。"""
+        return dict(self._unsupported_reasons)
+
     def supports(self, cap: Capability) -> bool:
         return cap in self._granted
 

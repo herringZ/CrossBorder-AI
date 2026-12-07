@@ -554,3 +554,143 @@ def test_responses_are_marked_mock():
     adapter = make_adapter(client=client)
     page = adapter.list_products(make_auth(), ProductListQuery(offset=0, page_size=10))
     assert page.raw.get("mock") is True
+
+
+# ===========================================================================
+# TASK-03 (L2)：Mock calls 记录不得保留明文 access_token / Authorization / Secret
+# ===========================================================================
+def test_mock_calls_redact_access_token_no_plaintext():
+    client = MockShopeeClient()
+    adapter = make_adapter(client=client)
+    adapter.list_products(make_auth(), ProductListQuery(offset=0, page_size=10))
+    call = client.calls[0]
+    # 请求参数验证能力不受影响：offset/page_size/sign 仍可读
+    assert call["params"]["offset"] == 0 and call["params"]["page_size"] == 10
+    assert "sign=" in call["params"]["_query"]
+    # 敏感值已脱敏：明文 access_token 不进 calls
+    assert ACCESS_TOKEN not in call["params"]["_query"]
+    assert "access_token=***REDACTED***" in call["params"]["_query"]
+    import json as _json
+    blob = _json.dumps(client.calls, ensure_ascii=False, default=str)
+    assert ACCESS_TOKEN not in blob
+    assert PARTNER_KEY not in blob
+
+
+def test_mock_redact_handles_nested_and_top_level_sensitive_keys():
+    from app.adapters.platforms.shopee.mock.client import redact
+
+    src = {
+        "authorization": "Bearer PLAINTEXT-TOKEN",
+        "nested": {"access_token": "PLAINTEXT-XYZ", "partner_key": "PK-RAW", "offset": 3},
+        "query": "foo=1&access_token=PLAINTEXT-XYZ&sign=abc",
+    }
+    out = redact(src)
+    assert out["authorization"] == "***REDACTED***"
+    assert out["nested"]["access_token"] == "***REDACTED***"
+    assert out["nested"]["partner_key"] == "***REDACTED***"
+    assert out["nested"]["offset"] == 3  # 非敏感保留
+    assert "PLAINTEXT-XYZ" not in out["query"]
+    assert "sign=abc" in out["query"]  # 非敏感保留
+    # 不改变原对象
+    assert src["nested"]["access_token"] == "PLAINTEXT-XYZ"
+
+
+# ===========================================================================
+# TASK-04 (L1)：可重试错误（含官方错误包络）进入统一重试；不可重试不重试
+# ===========================================================================
+class _EnvelopeClient:
+    """按脚本返回「官方错误包络」的假客户端（不抛异常，靠 error 字段）。"""
+
+    def __init__(self, script):
+        self._script = list(script)
+        self.n = 0
+
+    def call(self, api_path, method="GET", params=None):
+        from app.adapters.platforms.shopee.client import RawResponse
+
+        self.n += 1
+        item = self._script[min(self.n - 1, len(self._script) - 1)]
+        if isinstance(item, RawResponse):
+            return item
+        return RawResponse(error=item)
+
+
+def test_resilient_call_envelope_rate_limit_retried_then_raises():
+    from app.adapters.platforms.shopee.client import RetryPolicy, resilient_call
+
+    client = _EnvelopeClient(["error_rate_limit"])
+    pol = RetryPolicy(max_attempts=3, sleep=lambda d: None)
+    with pytest.raises(RateLimitError):
+        resilient_call(client, "/p", api_name="t", retry=pol)
+    assert client.n == 3  # 错误包络限流也进入重试，用尽 max_attempts
+
+
+def test_resilient_call_envelope_transient_retried_then_success():
+    from app.adapters.platforms.shopee.client import RawResponse, RetryPolicy, resilient_call
+
+    client = _EnvelopeClient(["error_server", RawResponse(error="", response={"ok": True})])
+    pol = RetryPolicy(max_attempts=3, sleep=lambda d: None)
+    resp = resilient_call(client, "/p", api_name="t", retry=pol)
+    assert resp.ok and client.n == 2
+
+
+def test_resilient_call_envelope_non_retryable_no_retry():
+    from app.adapters.platforms.shopee.client import RetryPolicy, resilient_call
+
+    client = _EnvelopeClient(["error_not_found"])
+    pol = RetryPolicy(max_attempts=3, sleep=lambda d: None)
+    with pytest.raises(NotFoundError):
+        resilient_call(client, "/p", api_name="t", retry=pol)
+    assert client.n == 1  # 不可重试错误不重试（fail-closed）
+
+
+# ===========================================================================
+# TASK-05 (L3)：granted_capabilities 参与授权（fail-closed）+ Local/CB 元数据差异
+# ===========================================================================
+def test_granted_capabilities_participates_fail_closed():
+    # scope 含 product，但店铺授权快照未含 PRODUCT_READ -> 仍拒绝（快照参与授权）
+    auth = make_auth(permissions=frozenset({"product"}),
+                     granted=frozenset({Capability.ORDER_READ}))
+    cs = make_adapter().capabilities(auth)
+    assert not cs.supports(Capability.PRODUCT_READ)
+    with pytest.raises(CapabilityNotSupportedError):
+        cs.require(Capability.PRODUCT_READ)
+
+
+def test_granted_capabilities_cannot_escalate():
+    # 快照含 PRODUCT_READ/PRODUCT_WRITE，但 scope 为空 -> 均拒绝（不越 scope / DISABLED）
+    auth = make_auth(permissions=frozenset(),
+                     granted=frozenset({Capability.PRODUCT_READ, Capability.PRODUCT_WRITE}))
+    cs = make_adapter().capabilities(auth)
+    with pytest.raises(CapabilityNotSupportedError):
+        cs.require(Capability.PRODUCT_READ)   # scope 未授予
+    with pytest.raises(CapabilityNotSupportedError):
+        cs.require(Capability.PRODUCT_WRITE)  # DISABLED
+
+
+def test_unauthorized_capability_call_rejected_fail_closed():
+    # 空授权快照 -> 任何调用 fail-closed
+    auth = make_auth(permissions=frozenset({"product"}), granted=frozenset())
+    with pytest.raises(CapabilityNotSupportedError):
+        make_adapter().list_products(auth, ProductListQuery(offset=0, page_size=5))
+
+
+def test_local_cb_capability_difference_metadata_driven():
+    # 同一权限下，差异由元数据（shop_type）驱动，而非代码分支；Local 支持不推断 CB
+    from app.adapters.platforms.shopee.registry import CapabilityMeta
+
+    reg = CapabilityRegistry()
+    meta = reg.get(Capability.INVENTORY_READ)
+    reg.matrix[Capability.INVENTORY_READ] = CapabilityMeta(
+        capability=meta.capability,
+        shop_types=frozenset({ShopType.LOCAL}),
+        regions=frozenset(),
+        required_scopes=meta.required_scopes,
+        required_credentials=meta.required_credentials,
+        verification_status=meta.verification_status,
+        enabled=True,
+    )
+    local = reg.resolve(ShopType.LOCAL, "TW", frozenset({"product"}))
+    cb = reg.resolve(ShopType.CROSS_BORDER, "TW", frozenset({"product"}))
+    assert local.supports(Capability.INVENTORY_READ)
+    assert not cb.supports(Capability.INVENTORY_READ)
