@@ -59,13 +59,13 @@ export function DataSourceTag({ dataSource }: { dataSource: DataSource }) {
   if (dataSource === 'live') {
     return (
       <Tag icon={<CloudServerOutlined />} color="green">
-        对接 Demo 后端
+        Live · 真实后端
       </Tag>
     );
   }
   return (
     <Tag icon={<ExperimentOutlined />} color="gold">
-      Mock 数据（演示）
+      Mock 演示（生产禁用）
     </Tag>
   );
 }

@@ -1,30 +1,44 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Alert, Button, Card, Checkbox, Divider, Form, Input, Typography, message } from 'antd';
-import { ApartmentOutlined, ExperimentOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Divider, Form, Input, Typography, message } from 'antd';
+import { ApartmentOutlined, CloudServerOutlined, ExperimentOutlined, LockOutlined, MailOutlined } from '@ant-design/icons';
 import { useSession } from '../context/SessionContext';
 
 /**
- * 登录页（P2.7-004 工作台）。
+ * 登录页（P2.8-04）。
  *
- * ⚠️ Mock 演示登录：不含真实鉴权。真实鉴权（邀请制注册 / 组织成员）由后端实现；
- * 本页仅演示登录交互，任意合法邮箱 + 密码即可进入工作台（Mock 会话，仅内存）。
+ * - 主体：**真实登录**（`POST /api/v1/auth/login`），失败显式提示，绝不伪造登录态。
+ * - 开发环境额外提供「演示模式（Mock）」入口；**生产构建默认禁用 Mock**（见 config.ts）。
  */
 export default function Login() {
   const navigate = useNavigate();
-  const { login } = useSession();
+  const { login, loginDemo, mockAllowed } = useSession();
   const [loading, setLoading] = useState(false);
+  const [demoLoading, setDemoLoading] = useState(false);
 
   const submit = async (values: { email: string; password: string }) => {
     setLoading(true);
     try {
       await login(values.email, values.password);
-      message.success('Mock 登录成功，进入工作台');
+      message.success('登录成功');
       navigate('/overview');
     } catch (e) {
       message.error(e instanceof Error ? e.message : '登录失败');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const enterDemo = async () => {
+    setDemoLoading(true);
+    try {
+      await loginDemo();
+      message.info('已进入演示模式（Mock 数据，不含真实鉴权）');
+      navigate('/overview');
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '无法进入演示模式');
+    } finally {
+      setDemoLoading(false);
     }
   };
 
@@ -40,18 +54,17 @@ export default function Login() {
         </div>
 
         <Alert
-          type="warning"
+          type="info"
           showIcon
-          icon={<ExperimentOutlined />}
+          icon={<CloudServerOutlined />}
           style={{ marginBottom: 16 }}
-          message="Mock 演示登录（不含真实鉴权）"
-          description="任意有效邮箱 + 密码即可进入工作台演示。会话令牌仅存内存，不写入 LocalStorage。"
+          message="真实登录（Live）"
+          description="使用已注册的企业账号登录；令牌仅存内存，不写入 LocalStorage。后端不可用时会明确报错，不会回退演示数据。"
         />
 
         <Form
           layout="vertical"
           requiredMark={false}
-          initialValues={{ email: 'owner@starlight.example', password: 'demo1234' }}
           onFinish={submit}
         >
           <Form.Item
@@ -59,23 +72,17 @@ export default function Login() {
             name="email"
             rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}
           >
-            <Input prefix={<MailOutlined />} placeholder="you@company.com" size="large" />
+            <Input prefix={<MailOutlined />} placeholder="you@company.com" size="large" autoComplete="username" />
           </Form.Item>
           <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
-            <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" size="large" />
-          </Form.Item>
-          <Form.Item>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <Checkbox>记住我（演示不持久化）</Checkbox>
-              <a>忘记密码？</a>
-            </div>
+            <Input.Password prefix={<LockOutlined />} placeholder="请输入密码" size="large" autoComplete="current-password" />
           </Form.Item>
           <Button type="primary" htmlType="submit" size="large" block loading={loading}>
             登录
           </Button>
         </Form>
 
-        <Divider plain style={{ margin: '12px 0' }}>
+        <Divider plain style={{ margin: '16px 0 8px' }}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             还没有账号？
           </Typography.Text>
@@ -83,6 +90,22 @@ export default function Login() {
         <div style={{ textAlign: 'center' }}>
           <Link to="/register">使用邀请码注册组织 →</Link>
         </div>
+
+        {mockAllowed && (
+          <>
+            <Divider dashed style={{ margin: '20px 0 12px' }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                开发环境
+              </Typography.Text>
+            </Divider>
+            <Button icon={<ExperimentOutlined />} block onClick={enterDemo} loading={demoLoading}>
+              以演示模式浏览（Mock 数据，不含真实鉴权）
+            </Button>
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 8, marginBottom: 0, textAlign: 'center' }}>
+              Mock 仅用于无后端时的界面演示，生产构建默认禁用。
+            </Typography.Paragraph>
+          </>
+        )}
       </Card>
     </div>
   );

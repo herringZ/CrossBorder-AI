@@ -1,17 +1,14 @@
-// 全局类型定义（P2.7-004 Web 工作台原型，前端演示用，数据均为 Mock 或对接 Demo 后端）。
+// 全局类型定义（P2.8-04 Web Live 工作台）。
 //
 // 说明：
-// - 视图模型字段命名尽量与后端只读 API（docs/API_SPEC.md §5.7）对齐，便于将来切换真实后端。
-// - 与身份契约（docs/P2.7_IDENTITY.md §9）对齐：对外只用 org_ref(组织 slug)/user_ref/device_ref，
-//   前端**不持有**任何内部主键或明文凭证。
-// - 后端目前只提供“只读”业务 API；门店新增/更新/测试连接在 Demo 后端未提供写接口，
-//   前端以 Mock 实现并显式标注，禁止据此声称联调成功。
+// - 视图模型字段命名与后端真实 API 对齐（docs/P2.8_IDENTITY.md / P2.8_SHOPEE_INTEGRATION.md / P2.8_SYNC.md）。
+// - 身份契约：对外只用 org_ref(组织 slug)/user_ref/member_ref/device_ref；前端**不持有**任何内部主键或明文凭证。
+// - 凭证只写不可回读：前端仅以 Input.Password 采集并提交，绝不落 LocalStorage / 日志 / 回显。
 
-/* ============================= 阶段 0 既有类型 ============================= */
+/* ============================= 阶段 0 既有类型（保留） ============================= */
 
 export type AuthStatus = 'active' | 'expiring' | 'expired';
 
-/** 店铺视图模型（阶段 0 示例数据，非真实 Shopee 返回） */
 export interface StoreRow {
   key: string;
   name: string;
@@ -25,7 +22,6 @@ export interface StoreRow {
   orderCountToday: number;
 }
 
-/** Agent 任务视图模型 */
 export interface AgentTaskRow {
   key: string;
   title: string;
@@ -35,7 +31,6 @@ export interface AgentTaskRow {
   updatedAt: string;
 }
 
-/** 待审批事项 */
 export interface ApprovalRow {
   key: string;
   action: string;
@@ -45,92 +40,202 @@ export interface ApprovalRow {
   createdAt: string;
 }
 
-/* ============================= P2.7-004 工作台类型 ============================= */
+/* ============================= 通用 ============================= */
 
-/** 数据源：mock=前端 Mock 演示；live=对接 Demo/FastAPI 后端（需令牌） */
+/** 数据源：mock=前端演示；live=真实后端（默认生产） */
 export type DataSource = 'mock' | 'live';
 
 /** 成员角色（与后端 OrganizationMember.role 对齐） */
 export type MemberRole = 'owner' | 'admin' | 'operator' | 'viewer';
 
-/** 成员状态 */
+/** 成员状态（与后端 MemberStatus 对齐） */
 export type MemberStatus = 'invited' | 'active' | 'disabled';
 
-/** 店铺类型：本土店 / 跨境店 */
-export type ShopType = 'LOCAL' | 'CB';
-
-/** 店铺授权状态（与后端 StoreStatus 对齐） */
-export type StoreStatus = 'AUTHORIZED' | 'AUTHORIZING' | 'UNAUTHORIZED' | 'EXPIRED';
-
-/** 平台（当前仅 Shopee，预留可扩展） */
+/** 平台（当前仅 Shopee） */
 export type Platform = 'Shopee';
 
-/** 当前登录用户的资料（最小暴露：不展示内部 user_id） */
+/** 店铺类型（后端 ShopType 小写枚举；兼容旧 LOCAL/CB 展示） */
+export type ShopType = 'local' | 'cross_border' | 'unknown';
+
+/** 店铺授权状态（后端 StoreStatus） */
+export type StoreStatus =
+  | 'active'
+  | 'inactive'
+  | 'unauthorized'
+  | 'authorizing'
+  | 'authorized'
+  | 'expired'
+  | 'revoked';
+
+/* ============================= 身份 / 认证 ============================= */
+
 export interface UserProfile {
   user_ref: string;
   email: string;
-  display_name: string;
+  display_name?: string | null;
+  is_active?: boolean;
 }
 
-/** 组织 + 当前用户在该组织的角色（身份契约：org_ref = slug） */
+/** 组织 + 当前用户角色（身份契约：org_ref = slug） */
 export interface OrgBrief {
   org_ref: string;
   name: string;
   role: MemberRole;
-  status: 'active' | 'suspended';
+  status: 'active' | 'suspended' | string;
+  member_ref?: string;
   is_active?: boolean;
 }
 
-/** 组织成员行（用于“成员角色”展示） */
-export interface MemberRow {
-  user_ref: string;
-  email: string;
-  display_name: string;
+/** 活动组织（登录响应 / 切换响应中的精简结构） */
+export interface ActiveOrg {
+  org_ref: string;
+  name: string;
   role: MemberRole;
-  status: MemberStatus;
-  joined_at: string;
 }
 
-/** 店铺视图模型（工作台） */
+/** 登录 / 注册 / 刷新 的令牌响应（refresh_token 仅内存持有） */
+export interface AuthResult {
+  access_token: string;
+  refresh_token?: string;
+  token_type?: string;
+  expires_in?: number;
+  refresh_expires_in?: number;
+  user: UserProfile;
+  active_org: ActiveOrg | null;
+  orgs: OrgBrief[];
+}
+
+/** /api/v1/auth/me 响应 */
+export interface MeResult {
+  user: UserProfile;
+  active_org: ActiveOrg | null;
+  orgs: OrgBrief[];
+}
+
+/** 成员行（对齐 OrganizationService.list_members） */
+export interface MemberRow {
+  member_ref?: string;
+  user_ref: string;
+  email?: string | null;
+  display_name?: string | null;
+  role: MemberRole;
+  status: MemberStatus;
+  joined_at?: string | null;
+}
+
+/** 待接受邀请（对齐 list_invites；不含 token） */
+export interface InviteRow {
+  invite_ref: string;
+  email: string;
+  role: MemberRole;
+  expires_at: string;
+  created_at?: string | null;
+}
+
+/** 设备行（对齐 IdentityService.list_devices；无 secret） */
+export interface DeviceRow {
+  device_ref: string;
+  device_name?: string | null;
+  platform?: string;
+  status?: string;
+  credential_version?: number;
+  active_org?: { org_ref: string; name: string } | null;
+  created_at?: string | null;
+  last_seen_at?: string | null;
+  last_used_at?: string | null;
+  expires_at?: string | null;
+}
+
+/** 新建邀请响应（invite_token 仅创建时返回一次） */
+export interface InviteCreated {
+  invite_token: string;
+  email: string;
+  role: MemberRole;
+  expires_at: string;
+}
+
+/* ============================= 店铺 ============================= */
+
+/** 店铺视图模型（GET /api/v1/stores） */
 export interface WorkbenchStore {
   id: number;
   platform: Platform;
   name: string;
-  external_store_id: string; // Shop ID
-  region: string;
-  shop_type: ShopType;
+  external_store_id: string;
+  region?: string | null;
+  shop_type?: ShopType;
   status: StoreStatus;
-  last_sync_at: string | null;
-  /** 后端返回的凭证仅以掩码形式示意（真实环境由服务端加密保存，前端不可见明文） */
+  last_sync_at?: string | null;
   credential_masked?: string | null;
 }
 
-/** 店铺新增/更新表单载荷（凭证仅用于“测试连接”，不在前端持久化） */
+/** 店铺表单（新增走 OAuth 授权；编辑仅在 Mock 演示可用） */
 export interface StoreFormValues {
   name: string;
   platform: Platform;
   shop_type: ShopType;
   external_store_id: string;
   region: string;
+  /** 凭证仅用于安全输入 -> 提交到后端加密保存；绝不持久化到前端 */
   credential?: string;
 }
 
-/** 商品列表行（对齐 ProductSummaryOut） */
-export interface ProductRow {
-  item_id: number;
-  item_status: string;
-  item_name?: string | null;
-  update_time?: number | null;
+/** 凭证安全视图（GET /stores/{id}/credentials） */
+export interface CredentialStatus {
+  store_id: number;
+  store_status?: string;
+  present?: boolean;
+  has_access_token?: boolean;
+  has_refresh_token?: boolean;
+  credentials?: Array<Record<string, unknown>>;
+  updated?: boolean;
 }
 
-/** 价格条目（对齐 price_info 元素，字段按官方结构宽松处理） */
+/** 凭证失效提醒（GET /stores/{id}/credentials/expiry） */
+export interface CredentialExpiry {
+  store_id: number;
+  threshold_seconds: number;
+  has_expiring: boolean;
+  should_refresh: boolean;
+  refresh_reason?: string | null;
+  credentials?: Array<Record<string, unknown>>;
+}
+
+/** 测试连接诊断（POST /stores/{id}/credentials/test） */
+export interface ConnectionTestResult {
+  store_id: number;
+  mode?: string;
+  ok: boolean;
+  mock?: boolean;
+  request_id?: string | null;
+  latency_ms?: number | null;
+  http_status?: number | null;
+  platform_error_code?: string | null;
+  error_code?: string | null;
+  rate_limited?: boolean;
+  retry_after?: number | null;
+  token_refreshed?: boolean;
+  checked_at?: string;
+}
+
+/* ============================= 商品 / 订单 / 库存（只读） ============================= */
+
+export interface ProductRow {
+  item_id: number;
+  item_status: string | null;
+  item_name?: string | null;
+  tag?: Record<string, unknown> | null;
+  update_time?: number | null;
+  /** 本地同步镜像：最后同步时间（ISO） */
+  synced_at?: string | null;
+}
+
 export interface PriceInfo {
   currency?: string;
   original_price?: number;
   current_price?: number;
 }
 
-/** 库存摘要（stock_info_v2.summary_info） */
 export interface StockSummary {
   summary_info?: {
     total_available_stock?: number;
@@ -138,7 +243,6 @@ export interface StockSummary {
   };
 }
 
-/** 商品详情（对齐 ProductDetailOut） */
 export interface ProductDetail {
   item_id: number;
   category_id?: number | null;
@@ -150,20 +254,24 @@ export interface ProductDetail {
   item_status?: string | null;
   has_model?: boolean | null;
   stock_info_v2?: StockSummary | null;
+  /** 本地同步镜像：SKU 列表 */
+  skus?: Array<{ model_id?: number | null; model_sku?: string | null; model_status?: string | null }>;
+  synced_at?: string | null;
 }
 
-/** 订单列表行（对齐 OrderSummaryOut；Mock 额外附带列表展示字段） */
 export interface OrderRow {
   order_sn: string;
-  order_status: string;
+  order_status: string | null;
   create_time?: number | null;
+  update_time?: number | null;
   total_amount?: number | null;
   currency?: string | null;
-  /** 买家脱敏标识（仅展示，非明文 PII） */
   buyer_masked?: string | null;
+  recipient?: RecipientAddress | null;
+  /** 本地同步镜像：最后同步时间（ISO） */
+  synced_at?: string | null;
 }
 
-/** 订单项（对齐 OrderItemOut） */
 export interface OrderItem {
   item_id?: number | null;
   item_name?: string | null;
@@ -180,7 +288,6 @@ export interface RecipientAddress {
   masked: boolean;
 }
 
-/** 订单详情（对齐 OrderDetailOut） */
 export interface OrderDetail {
   order_sn: string;
   order_status?: string | null;
@@ -191,9 +298,10 @@ export interface OrderDetail {
   item_list?: OrderItem[];
   package_list?: Record<string, unknown>[];
   recipient_address?: RecipientAddress | null;
+  /** 本地同步镜像：最后同步时间（ISO） */
+  synced_at?: string | null;
 }
 
-/** 库存行（对齐 InventoryItemOut；Mock 额外附带 last_sync_at 展示） */
 export interface InventoryRow {
   item_id: number;
   model_id?: number | null;
@@ -213,8 +321,75 @@ export interface PageMeta {
   mock?: boolean;
 }
 
-/** 分页响应 */
 export interface Paged<T> {
   items: T[];
   page: PageMeta;
+}
+
+/* ============================= 同步（配置 / 任务） ============================= */
+
+export type SyncResource = 'products' | 'orders' | 'inventory';
+export type SyncJobType = 'full' | 'incremental';
+export type SyncJobStatus =
+  | 'pending'
+  | 'running'
+  | 'success'
+  | 'partial_success'
+  | 'failed'
+  | 'cancelled';
+
+/** 同步配置（GET /api/v1/sync/configs） */
+export interface SyncConfig {
+  id: number;
+  store_id: number;
+  resource: SyncResource;
+  job_type?: SyncJobType;
+  sync_type?: SyncJobType;
+  enabled: boolean;
+  interval_minutes: number;
+  scope?: Record<string, unknown>;
+  last_run_at?: string | null;
+  last_status?: string | null;
+  last_count?: number | null;
+  next_run_at?: string | null;
+}
+
+/** 同步任务统计（来自 CatalogSyncResult.as_dict + 时序字段） */
+export interface SyncJobStats {
+  resource?: string;
+  fetched?: number;
+  created?: number;
+  updated?: number;
+  skipped?: number;
+  pages?: number;
+  truncated?: boolean;
+  errors?: string[];
+  next_cursor?: string | null;
+  progress?: { pages?: number; fetched?: number };
+  started_at?: string;
+  finished_at?: string;
+  duration_ms?: number;
+  [k: string]: unknown;
+}
+
+/** 同步任务（GET /api/v1/sync/jobs） */
+export interface SyncJob {
+  id: number;
+  job_id?: number;
+  store_id: number;
+  organization_id?: number;
+  platform?: string;
+  resource: SyncResource;
+  job_type?: SyncJobType;
+  sync_type?: SyncJobType;
+  status: SyncJobStatus;
+  attempts?: number;
+  idempotency_key?: string | null;
+  requested_by_user_id?: number | null;
+  scope?: Record<string, unknown>;
+  started_at?: string | null;
+  finished_at?: string | null;
+  stats?: SyncJobStats | null;
+  error?: string | null;
+  deduplicated?: boolean;
 }

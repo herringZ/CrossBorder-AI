@@ -1,31 +1,12 @@
 import { useState } from 'react';
-import {
-  Button,
-  Card,
-  Descriptions,
-  Drawer,
-  Input,
-  Select,
-  Space,
-  Statistic,
-  Table,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
+import { Button, Card, Descriptions, Drawer, Input, Select, Space, Statistic, Table, Tag, Typography, message } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useSession } from '../context/SessionContext';
 import { useAsync } from '../hooks/useAsync';
 import { getInventory, listInventory, listStores } from '../api/workbench';
-import {
-  DataSourceTag,
-  EmptyBlock,
-  ErrorBlock,
-  LoadingBlock,
-  PageHeader,
-  ReadOnlyAlert,
-} from '../components/PageState';
+import { DataSourceTag, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, ReadOnlyAlert } from '../components/PageState';
+import { fmtIso } from '../utils/format';
 import type { InventoryRow } from '../types';
 
 const STATUS_OPTIONS = [
@@ -36,13 +17,9 @@ const STATUS_OPTIONS = [
 
 export default function Inventory() {
   const session = useSession();
-  const { activeOrgRef, dataSource, token, orgEpoch } = session;
+  const { dataSource } = session;
 
-  const stores = useAsync(
-    () => listStores({ dataSource, token, orgRef: activeOrgRef || '' }),
-    [activeOrgRef, dataSource, orgEpoch],
-  );
-
+  const stores = useAsync(() => listStores(session.api), [dataSource, session.orgEpoch, session.activeOrgRef]);
   const [storeId, setStoreId] = useState<number | null>(null);
   const effectiveStoreId = storeId ?? stores.data?.[0]?.id ?? null;
 
@@ -57,16 +34,15 @@ export default function Inventory() {
 
   const inventory = useAsync(
     () => {
-      if (effectiveStoreId === null) {
-        return Promise.resolve({ items: [], page: { total_count: 0, mock: true } });
-      }
-      return listInventory(
-        { dataSource, token, orgRef: activeOrgRef || '' },
-        effectiveStoreId,
-        { offset: (page - 1) * pageSize, page_size: pageSize, keyword, item_status: status },
-      );
+      if (effectiveStoreId === null) return Promise.resolve({ items: [], page: { total_count: 0 } });
+      return listInventory(session.api, effectiveStoreId, {
+        offset: (page - 1) * pageSize,
+        page_size: pageSize,
+        keyword,
+        item_status: status,
+      });
     },
-    [effectiveStoreId, page, pageSize, keyword, status, activeOrgRef, dataSource, orgEpoch],
+    [effectiveStoreId, page, pageSize, keyword, status, dataSource, session.orgEpoch, session.activeOrgRef],
   );
 
   const openDetail = async (itemId: number) => {
@@ -75,7 +51,7 @@ export default function Inventory() {
     setDetailLoading(true);
     setDetail(null);
     try {
-      const d = await getInventory({ dataSource, token, orgRef: activeOrgRef || '' }, effectiveStoreId, itemId);
+      const d = await getInventory(session.api, effectiveStoreId, itemId);
       setDetail(d);
     } catch (e) {
       message.error(e instanceof Error ? e.message : '加载库存详情失败');
@@ -85,15 +61,13 @@ export default function Inventory() {
   };
 
   const columns: TableColumnsType<InventoryRow> = [
-    { title: '商品ID', dataIndex: 'item_id', key: 'item_id', width: 140 },
+    { title: '商品ID', dataIndex: 'item_id', key: 'item_id', width: 150 },
     {
       title: '状态',
       dataIndex: 'item_status',
       key: 'item_status',
       width: 110,
-      render: (v: string | null) => (
-        <Tag color={v === 'NORMAL' ? 'green' : v === 'BANNED' ? 'red' : 'default'}>{v || '-'}</Tag>
-      ),
+      render: (v: string | null) => <Tag color={v === 'NORMAL' ? 'green' : v === 'BANNED' ? 'red' : 'default'}>{v || '-'}</Tag>,
     },
     {
       title: '可用库存',
@@ -103,13 +77,8 @@ export default function Inventory() {
       render: (v: number | null) => <b style={{ color: (v ?? 0) <= 5 ? '#cf1322' : undefined }}>{v ?? '-'}</b>,
     },
     { title: '预留库存', dataIndex: 'reserved', key: 'reserved', width: 120, render: (v: number | null) => v ?? '-' },
-    { title: '最后同步', dataIndex: 'last_sync_at', key: 'last_sync_at', width: 170, render: (v: string | null) => v || '-' },
-    {
-      title: '操作',
-      key: 'op',
-      width: 90,
-      render: (_: unknown, row) => <a onClick={() => openDetail(row.item_id)}>详情</a>,
-    },
+    { title: '最后同步', dataIndex: 'last_sync_at', key: 'last_sync_at', width: 175, render: (v: string | null) => fmtIso(v) },
+    { title: '操作', key: 'op', width: 90, render: (_: unknown, row) => <a onClick={() => openDetail(row.item_id)}>详情</a> },
   ];
 
   const total = inventory.data?.page?.total_count ?? inventory.data?.items?.length ?? 0;
@@ -118,13 +87,15 @@ export default function Inventory() {
   return (
     <div>
       <PageHeader title="库存管理" sub="库存只读列表 / 搜索 / 筛选 / 分页 / 详情（可用 / 预留 / 最后同步）" extra={<DataSourceTag dataSource={dataSource} />} />
-      <ReadOnlyAlert />
+      <ReadOnlyAlert>
+        <Typography.Text type="secondary">本页只读，数据来自同步任务写入的本地镜像（含「最后同步」时间）。</Typography.Text>
+      </ReadOnlyAlert>
 
       <Card size="small" style={{ marginBottom: 16 }}>
         <Space wrap align="center">
           <span>店铺</span>
           <Select
-            style={{ width: 200 }}
+            style={{ width: 220 }}
             value={effectiveStoreId ?? undefined}
             placeholder={stores.loading ? '加载店铺…' : '选择店铺'}
             onChange={(v) => {
@@ -176,7 +147,7 @@ export default function Inventory() {
         ) : inventory.error ? (
           <ErrorBlock message={inventory.error} onRetry={inventory.reload} />
         ) : !inventory.data || inventory.data.items.length === 0 ? (
-          <EmptyBlock description="暂无库存数据（可尝试切换店铺或调整筛选）" />
+          <EmptyBlock description="暂无库存数据（可切换店铺、调整筛选，或先执行同步）" />
         ) : (
           <Table
             rowKey={(r) => `${r.item_id}-${r.model_id ?? 'default'}`}
@@ -199,12 +170,7 @@ export default function Inventory() {
         )}
       </Card>
 
-      <Drawer
-        open={detailOpen}
-        title={detail ? `库存详情 · ${detail.item_id}` : '库存详情'}
-        width={460}
-        onClose={() => setDetailOpen(false)}
-      >
+      <Drawer open={detailOpen} title={detail ? `库存详情 · ${detail.item_id}` : '库存详情'} width={460} onClose={() => setDetailOpen(false)}>
         {detailLoading ? (
           <LoadingBlock tip="加载库存详情…" />
         ) : detail ? (
@@ -217,7 +183,7 @@ export default function Inventory() {
             <Descriptions.Item label="Model 状态">{detail.model_status || '-'}</Descriptions.Item>
             <Descriptions.Item label="可用库存">{detail.available ?? '-'}</Descriptions.Item>
             <Descriptions.Item label="预留库存">{detail.reserved ?? '-'}</Descriptions.Item>
-            <Descriptions.Item label="最后同步">{detail.last_sync_at || '-'}</Descriptions.Item>
+            <Descriptions.Item label="最后同步">{fmtIso(detail.last_sync_at)}</Descriptions.Item>
           </Descriptions>
         ) : (
           <Typography.Text type="secondary">无详情</Typography.Text>

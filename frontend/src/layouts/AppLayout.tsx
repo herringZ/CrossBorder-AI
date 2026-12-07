@@ -46,8 +46,7 @@ const menuItems: MenuProps['items'] = [
     icon: <ApiOutlined />,
     label: '数据工具',
     children: [
-      { key: '/data-explorer', icon: <ApiOutlined />, label: '数据浏览（Demo）' },
-      { key: '/sync-tasks', icon: <ClockCircleOutlined />, label: '定时任务' },
+      { key: '/sync-tasks', icon: <ClockCircleOutlined />, label: '同步任务' },
       { key: '/agent-tasks', icon: <RobotOutlined />, label: 'Agent 任务（占位）' },
       { key: '/approvals', icon: <SafetyCertificateOutlined />, label: '审批中心（占位）' },
     ],
@@ -69,8 +68,7 @@ const breadcrumbNameMap: Record<string, string> = {
   '/products': '商品管理',
   '/orders': '订单管理',
   '/inventory': '库存管理',
-  '/data-explorer': '数据浏览',
-  '/sync-tasks': '定时任务',
+  '/sync-tasks': '同步任务',
   '/agent-tasks': 'Agent 任务',
   '/approvals': '审批中心',
   '/account': '账号与组织',
@@ -165,7 +163,7 @@ export default function AppLayout() {
               }))}
             />
             <DataSourceTag dataSource={session.dataSource} />
-            <Tag color="blue">P2.7 · 工作台</Tag>
+            <Tag color="blue">P2.8 · Live 工作台</Tag>
             <Dropdown
               menu={{
                 items: userMenu,

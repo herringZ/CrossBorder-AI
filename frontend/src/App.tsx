@@ -5,14 +5,12 @@ import Stores from './pages/Stores';
 import Products from './pages/Products';
 import Orders from './pages/Orders';
 import Inventory from './pages/Inventory';
-import DataExplorer from './pages/DataExplorer';
 import SyncTasks from './pages/SyncTasks';
 import Placeholder from './pages/Placeholder';
 import Architecture from './pages/Architecture';
 import Account from './pages/Account';
 import Login from './pages/Login';
 import Register from './pages/Register';
-import Activate from './pages/Activate';
 import { useSession } from './context/SessionContext';
 
 /** 鉴权守卫：未登录跳转登录页。 */
@@ -26,16 +24,15 @@ function RequireAuth({ children }: { children: JSX.Element }) {
 }
 
 /**
- * 路由结构：
- * - /login、/register、/activate 为独立全屏页（无左侧导航）。
- * - 其余页面挂在 AppLayout 下（含菜单 / 顶栏），需登录（Mock 会话）。
+ * 路由结构（P2.8-04）：
+ * - /login、/register 为独立全屏页（无左侧导航）。
+ * - 其余页面挂在 AppLayout 下（含菜单 / 顶栏），需真实登录。
  */
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
-      <Route path="/activate" element={<Activate />} />
 
       <Route
         path="/"
@@ -51,7 +48,6 @@ export default function App() {
         <Route path="products" element={<Products />} />
         <Route path="orders" element={<Orders />} />
         <Route path="inventory" element={<Inventory />} />
-        <Route path="data-explorer" element={<DataExplorer />} />
         <Route path="sync-tasks" element={<SyncTasks />} />
         <Route path="account" element={<Account />} />
         <Route

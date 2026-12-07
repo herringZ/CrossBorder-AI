@@ -1,30 +1,13 @@
 import { useState } from 'react';
-import {
-  Card,
-  DatePicker,
-  Descriptions,
-  Drawer,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
+import { Card, DatePicker, Descriptions, Drawer, Select, Space, Table, Tag, Typography, message } from 'antd';
 import type { TableColumnsType } from 'antd';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { useSession } from '../context/SessionContext';
 import { useAsync } from '../hooks/useAsync';
 import { getOrder, listOrders, listStores } from '../api/workbench';
-import {
-  DataSourceTag,
-  EmptyBlock,
-  ErrorBlock,
-  LoadingBlock,
-  PageHeader,
-  ReadOnlyAlert,
-} from '../components/PageState';
+import { DataSourceTag, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, ReadOnlyAlert } from '../components/PageState';
+import { fmtEpoch, fmtIso } from '../utils/format';
 import type { OrderDetail, OrderItem, OrderRow } from '../types';
 
 const { RangePicker } = DatePicker;
@@ -38,15 +21,8 @@ const STATUS_OPTIONS = [
   { value: 'CANCELLED', label: 'CANCELLED' },
 ];
 
-/** 订单时间窗上限（天）：Adapter 约束 ≤15 天。 */
+/** 订单时间窗上限（天）：Adapter/同步约束 ≤15 天。 */
 const MAX_RANGE_DAYS = 15;
-
-function fmtTime(epochSeconds?: number | null): string {
-  if (!epochSeconds) return '-';
-  const d = new Date(epochSeconds * 1000);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 
 const itemColumns: TableColumnsType<OrderItem> = [
   { title: '商品ID', dataIndex: 'item_id', key: 'item_id', width: 110 },
@@ -57,13 +33,9 @@ const itemColumns: TableColumnsType<OrderItem> = [
 
 export default function Orders() {
   const session = useSession();
-  const { activeOrgRef, dataSource, token, orgEpoch } = session;
+  const { dataSource } = session;
 
-  const stores = useAsync(
-    () => listStores({ dataSource, token, orgRef: activeOrgRef || '' }),
-    [activeOrgRef, dataSource, orgEpoch],
-  );
-
+  const stores = useAsync(() => listStores(session.api), [dataSource, session.orgEpoch, session.activeOrgRef]);
   const [storeId, setStoreId] = useState<number | null>(null);
   const effectiveStoreId = storeId ?? stores.data?.[0]?.id ?? null;
 
@@ -73,21 +45,15 @@ export default function Orders() {
 
   const orders = useAsync(
     () => {
-      if (effectiveStoreId === null) {
-        return Promise.resolve({ items: [], page: { total_count: 0, mock: true } });
-      }
-      return listOrders(
-        { dataSource, token, orgRef: activeOrgRef || '' },
-        effectiveStoreId,
-        {
-          page_size: 100,
-          order_status: status,
-          time_from: range[0].startOf('day').unix(),
-          time_to: range[1].endOf('day').unix(),
-        },
-      );
+      if (effectiveStoreId === null) return Promise.resolve({ items: [], page: { total_count: 0 } });
+      return listOrders(session.api, effectiveStoreId, {
+        page_size: 200,
+        order_status: status,
+        time_from: range[0].startOf('day').unix(),
+        time_to: range[1].endOf('day').unix(),
+      });
     },
-    [effectiveStoreId, status, rangeKey, activeOrgRef, dataSource, orgEpoch],
+    [effectiveStoreId, status, rangeKey, dataSource, session.orgEpoch, session.activeOrgRef],
   );
 
   const [detailOpen, setDetailOpen] = useState(false);
@@ -100,7 +66,7 @@ export default function Orders() {
     setDetailLoading(true);
     setDetail(null);
     try {
-      const d = await getOrder({ dataSource, token, orgRef: activeOrgRef || '' }, effectiveStoreId, orderSn);
+      const d = await getOrder(session.api, effectiveStoreId, orderSn);
       setDetail(d);
     } catch (e) {
       message.error(e instanceof Error ? e.message : '加载订单详情失败');
@@ -129,47 +95,26 @@ export default function Orders() {
       dataIndex: 'order_status',
       key: 'order_status',
       width: 180,
-      render: (v: string) => <Tag color={v === 'COMPLETED' ? 'green' : v === 'CANCELLED' ? 'red' : 'blue'}>{v}</Tag>,
+      render: (v: string | null) => <Tag color={v === 'COMPLETED' ? 'green' : v === 'CANCELLED' ? 'red' : 'blue'}>{v || '-'}</Tag>,
     },
-    {
-      title: '下单时间',
-      dataIndex: 'create_time',
-      key: 'create_time',
-      width: 170,
-      render: (v: number | null | undefined) => fmtTime(v),
-    },
+    { title: '下单时间', dataIndex: 'create_time', key: 'create_time', width: 165, render: (v: number | null) => fmtEpoch(v) },
     {
       title: '金额',
       key: 'amount',
       width: 130,
-      render: (_: unknown, row) =>
-        row.total_amount != null ? `${row.currency || ''} ${row.total_amount}` : '-',
+      render: (_: unknown, row) => (row.total_amount != null ? `${row.currency || ''} ${row.total_amount}` : '-'),
     },
-    {
-      title: '买家（脱敏）',
-      dataIndex: 'buyer_masked',
-      key: 'buyer_masked',
-      width: 130,
-      render: (v: string | null | undefined) => v || '***',
-    },
-    {
-      title: '操作',
-      key: 'op',
-      width: 90,
-      render: (_: unknown, row) => <a onClick={() => openDetail(row.order_sn)}>详情</a>,
-    },
+    { title: '买家（脱敏）', dataIndex: 'buyer_masked', key: 'buyer_masked', width: 130, render: (v: string | null | undefined) => v || '***' },
+    { title: '最后同步', dataIndex: 'synced_at', key: 'synced_at', width: 175, render: (v: string | null) => fmtIso(v) },
+    { title: '操作', key: 'op', width: 80, render: (_: unknown, row) => <a onClick={() => openDetail(row.order_sn)}>详情</a> },
   ];
 
   return (
     <div>
-      <PageHeader
-        title="订单管理"
-        sub="订单只读列表 / 搜索 / 筛选 / 分页 / 详情（买家 PII 默认脱敏）"
-        extra={<DataSourceTag dataSource={dataSource} />}
-      />
+      <PageHeader title="订单管理" sub="订单只读列表 / 筛选 / 分页 / 详情（买家 PII 默认脱敏，本地同步镜像）" extra={<DataSourceTag dataSource={dataSource} />} />
       <ReadOnlyAlert>
         <Typography.Text type="secondary">
-          本页只读；订单时间窗遵循 Adapter ≤{MAX_RANGE_DAYS} 天限制；买家/收件人 PII 默认脱敏，前端不展示明文。
+          本页只读；订单时间窗遵循 ≤{MAX_RANGE_DAYS} 天限制；买家/收件人 PII 默认脱敏，前端不展示明文。数据来自同步任务写入的本地镜像。
         </Typography.Text>
       </ReadOnlyAlert>
 
@@ -177,7 +122,7 @@ export default function Orders() {
         <Space wrap>
           <span>店铺</span>
           <Select
-            style={{ width: 200 }}
+            style={{ width: 220 }}
             value={effectiveStoreId ?? undefined}
             placeholder={stores.loading ? '加载店铺…' : '选择店铺'}
             onChange={(v) => setStoreId(v)}
@@ -191,7 +136,7 @@ export default function Orders() {
         </Space>
       </Card>
 
-      <Card size="small" title={`订单列表${orders.data ? `（共 ${orders.data.items.length}）` : ''}`}>
+      <Card size="small" title={`订单列表${orders.data ? `（共 ${orders.data.page?.total_count ?? orders.data.items.length}）` : ''}`}>
         {stores.loading || orders.loading ? (
           <LoadingBlock tip="加载订单…" />
         ) : stores.error ? (
@@ -199,7 +144,7 @@ export default function Orders() {
         ) : orders.error ? (
           <ErrorBlock message={orders.error} onRetry={orders.reload} />
         ) : !orders.data || orders.data.items.length === 0 ? (
-          <EmptyBlock description="该时间窗内暂无订单（可调整筛选）" />
+          <EmptyBlock description="该时间窗内暂无订单（可调整筛选，或先执行同步）" />
         ) : (
           <Table
             rowKey="order_sn"
@@ -211,12 +156,7 @@ export default function Orders() {
         )}
       </Card>
 
-      <Drawer
-        open={detailOpen}
-        title={detail ? `订单详情 · ${detail.order_sn}` : '订单详情'}
-        width={560}
-        onClose={() => setDetailOpen(false)}
-      >
+      <Drawer open={detailOpen} title={detail ? `订单详情 · ${detail.order_sn}` : '订单详情'} width={600} onClose={() => setDetailOpen(false)}>
         {detailLoading ? (
           <LoadingBlock tip="加载订单详情…" />
         ) : detail ? (
@@ -226,21 +166,14 @@ export default function Orders() {
               <Descriptions.Item label="状态">
                 <Tag color="blue">{detail.order_status}</Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="金额">
-                {detail.total_amount != null ? `${detail.currency || ''} ${detail.total_amount}` : '-'}
-              </Descriptions.Item>
-              <Descriptions.Item label="下单时间">{fmtTime(detail.create_time)}</Descriptions.Item>
-              <Descriptions.Item label="更新时间">{fmtTime(detail.update_time)}</Descriptions.Item>
+              <Descriptions.Item label="金额">{detail.total_amount != null ? `${detail.currency || ''} ${detail.total_amount}` : '-'}</Descriptions.Item>
+              <Descriptions.Item label="下单时间">{fmtEpoch(detail.create_time)}</Descriptions.Item>
+              <Descriptions.Item label="更新时间">{fmtEpoch(detail.update_time)}</Descriptions.Item>
+              <Descriptions.Item label="最后同步">{fmtIso(detail.synced_at)}</Descriptions.Item>
             </Descriptions>
 
             <Typography.Title level={5}>商品明细</Typography.Title>
-            <Table
-              rowKey={(r) => `${r.item_id}-${r.model_sku}`}
-              size="small"
-              columns={itemColumns}
-              dataSource={detail.item_list || []}
-              pagination={false}
-            />
+            <Table rowKey={(r) => `${r.item_id}-${r.model_sku}`} size="small" columns={itemColumns} dataSource={detail.item_list || []} pagination={false} />
 
             <Typography.Title level={5} style={{ marginTop: 16 }}>
               收件信息（PII 默认脱敏）

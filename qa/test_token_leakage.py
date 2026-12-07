@@ -43,22 +43,41 @@ def test_no_committed_dotenv() -> None:
 
 
 def test_frontend_src_has_no_shopee_credentials() -> None:
-    forbidden = ["access_token", "refresh_token", "partner_key", "secret_value", "Authorization: Bearer"]
+    # P2.8：前端用「本系统会话 JWT」调用后端（Authorization: Bearer ${token} 模板 / 读取会话
+    # access_token、refresh_token 到内存）——非 Shopee 平台凭证。安全不变量：
+    #   1) 严禁出现 Shopee 平台密钥字段 partner_key / secret_value；
+    #   2) 禁止硬编码 Bearer 令牌字面量（仅允许 ${...} 模板）；
+    #   3) 令牌绝不持久化到 localStorage/sessionStorage/cookie。
+    forbidden_fields = ["partner_key", "secret_value"]
+    hard_bearer = re.compile(r"Bearer\s+(?!\$\{)[A-Za-z0-9._\-]{16,}")
+    persist = re.compile(r"(?:localStorage|sessionStorage)\.(?:setItem|getItem)|document\.cookie")
     hits: list[str] = []
     for p in _iter_files(REPO / "frontend" / "src", (".ts", ".tsx", ".js", ".jsx")):
         text = p.read_text(encoding="utf-8", errors="ignore")
-        for token in forbidden:
-            if token in text:
-                hits.append(f"{p.relative_to(REPO)}: {token}")
-    assert hits == [], f"前端出现敏感凭证字段：{hits}"
+        rel = p.relative_to(REPO)
+        for f in forbidden_fields:
+            if f in text:
+                hits.append(f"{rel}: Shopee secret field '{f}'")
+        if hard_bearer.search(text):
+            hits.append(f"{rel}: hardcoded Bearer token")
+        if persist.search(text):
+            hits.append(f"{rel}: token persisted to storage/cookie")
+    assert hits == [], f"前端出现平台密钥/硬编码令牌/持久化：{hits}"
 
 
 def test_frontend_shop_id_masked() -> None:
-    mock = (REPO / "frontend" / "src" / "data" / "mock.ts").read_text(encoding="utf-8")
-    ids = re.findall(r"shopId:\s*'([^']+)'", mock)
-    assert ids, "未找到 shopId 示例数据"
-    for sid in ids:
-        assert "*" in sid, f"shopId 未脱敏：{sid}"
+    # P2.8：阶段0 mock.ts 已移除；若保留任一 Mock 数据源，其 shopId 必须脱敏（不含真实店铺号）。
+    candidates = [
+        REPO / "frontend" / "src" / "data" / "mock.ts",
+        REPO / "frontend" / "src" / "data" / "workbenchMock.ts",
+    ]
+    for mp in candidates:
+        if not mp.exists():
+            continue
+        text = mp.read_text(encoding="utf-8", errors="ignore")
+        for sid in re.findall(r"shopId:\s*['\"]([^'\"]+)['\"]", text):
+            assert "*" in sid, f"shopId 未脱敏：{sid}"
+    # 前端为 Live-only（无 Mock 数据文件）亦视为通过。
 
 
 def test_dsh_does_not_hardcode_bearer_token() -> None:

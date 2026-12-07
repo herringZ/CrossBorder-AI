@@ -1,24 +1,28 @@
 import type {
+  CredentialExpiry,
+  CredentialStatus,
   InventoryRow,
   MemberRow,
-  OrgBrief,
   OrderDetail,
   OrderRow,
+  OrgBrief,
   ProductDetail,
   ProductRow,
+  SyncConfig,
+  SyncJob,
   WorkbenchStore,
 } from '../types';
 
 /**
- * P2.7-004 工作台 Mock 数据集（唯一 Mock 来源）。
+ * Web 工作台 Mock 数据集（唯一 Mock 来源）。
  *
  * ⚠️ 全部为前端演示数据，**不是**真实业务数据，也不代表任何真实 Shopee 接口返回。
- * - 组织/成员/店铺/商品/订单/库存均由本模块确定性生成，用于演示信息架构与交互。
- * - 切换组织会切换到不同租户的数据集（演示多租户隔离）。
+ * - 仅在允许 Mock 的模式下使用（生产构建默认禁用 Mock，见 src/config.ts）。
+ * - 组织/成员/店铺/商品/订单/库存确定性生成；切换组织切换不同租户数据集（演示多租户隔离）。
  * - 订单买家信息、收件地址均为**脱敏占位**（PII 默认脱敏）。
  */
 
-/** 固定的“当前时间”基准（秒），保证数据确定性、可复现。2026-12-08 00:00 (+08:00) */
+/** 固定“当前时间”基准（秒），保证数据确定性、可复现。2026-12-08 00:00 (+08:00) */
 const BASE_EPOCH = Math.floor(new Date('2026-12-08T00:00:00+08:00').getTime() / 1000);
 
 /** 秒 -> 'YYYY-MM-DD HH:mm' */
@@ -32,7 +36,6 @@ function fmt(epochSeconds: number): string {
 
 /* ------------------------------- 组织与成员 ------------------------------- */
 
-/** 当前登录用户可访问的组织（同一用户在不同组织角色不同，用于演示权限差异） */
 export const mockOrgs: OrgBrief[] = [
   { org_ref: 'starlight', name: '星辰跨境电商', role: 'owner', status: 'active' },
   { org_ref: 'global-trade', name: 'Global Trade Co.', role: 'admin', status: 'active' },
@@ -41,37 +44,36 @@ export const mockOrgs: OrgBrief[] = [
 
 export const mockMembersByOrg: Record<string, MemberRow[]> = {
   starlight: [
-    { user_ref: 'u_star_owner', email: 'owner@starlight.example', display_name: '林知行', role: 'owner', status: 'active', joined_at: '2026-01-05' },
-    { user_ref: 'u_star_admin', email: 'ops@starlight.example', display_name: '赵敏', role: 'admin', status: 'active', joined_at: '2026-02-11' },
-    { user_ref: 'u_star_op', email: 'linhua@starlight.example', display_name: '林桦', role: 'operator', status: 'active', joined_at: '2026-03-20' },
-    { user_ref: 'u_star_view', email: 'chenmo@starlight.example', display_name: '陈默', role: 'viewer', status: 'disabled', joined_at: '2026-04-02' },
+    { member_ref: 'm_star_owner', user_ref: 'u_star_owner', email: 'owner@starlight.example', display_name: '林知行', role: 'owner', status: 'active', joined_at: '2026-01-05' },
+    { member_ref: 'm_star_admin', user_ref: 'u_star_admin', email: 'ops@starlight.example', display_name: '赵敏', role: 'admin', status: 'active', joined_at: '2026-02-11' },
+    { member_ref: 'm_star_op', user_ref: 'u_star_op', email: 'linhua@starlight.example', display_name: '林桦', role: 'operator', status: 'active', joined_at: '2026-03-20' },
+    { member_ref: 'm_star_view', user_ref: 'u_star_view', email: 'chenmo@starlight.example', display_name: '陈默', role: 'viewer', status: 'disabled', joined_at: '2026-04-02' },
   ],
   'global-trade': [
-    { user_ref: 'u_glb_admin', email: 'admin@global-trade.example', display_name: 'Alex Chen', role: 'admin', status: 'active', joined_at: '2026-01-18' },
-    { user_ref: 'u_glb_op', email: 'ivy@global-trade.example', display_name: 'Ivy Wong', role: 'operator', status: 'active', joined_at: '2026-02-25' },
-    { user_ref: 'u_glb_view', email: 'sam@global-trade.example', display_name: 'Sam Lee', role: 'viewer', status: 'active', joined_at: '2026-05-09' },
+    { member_ref: 'm_glb_admin', user_ref: 'u_glb_admin', email: 'admin@global-trade.example', display_name: 'Alex Chen', role: 'admin', status: 'active', joined_at: '2026-01-18' },
+    { member_ref: 'm_glb_op', user_ref: 'u_glb_op', email: 'ivy@global-trade.example', display_name: 'Ivy Wong', role: 'operator', status: 'active', joined_at: '2026-02-25' },
+    { member_ref: 'm_glb_view', user_ref: 'u_glb_view', email: 'sam@global-trade.example', display_name: 'Sam Lee', role: 'viewer', status: 'active', joined_at: '2026-05-09' },
   ],
   pacific: [
-    { user_ref: 'u_pac_view', email: 'viewer@pacific.example', display_name: '王静', role: 'viewer', status: 'active', joined_at: '2026-06-01' },
+    { member_ref: 'm_pac_view', user_ref: 'u_pac_view', email: 'viewer@pacific.example', display_name: '王静', role: 'viewer', status: 'active', joined_at: '2026-06-01' },
   ],
 };
 
 /* ------------------------------- 店铺（可变更） ------------------------------- */
-// 注意：Stores 页面的新增/更新/解绑会直接修改此对象（Demo 内内存态），刷新页面后重置。
 
 export const mockStoresByOrg: Record<string, WorkbenchStore[]> = {
   starlight: [
-    { id: 1, platform: 'Shopee', name: 'SG 旗舰店', external_store_id: '218001', region: '新加坡 SG', shop_type: 'LOCAL', status: 'AUTHORIZED', last_sync_at: fmt(BASE_EPOCH - 600), credential_masked: '****-****-3f2a' },
-    { id: 2, platform: 'Shopee', name: 'MY 生活馆', external_store_id: '219002', region: '马来西亚 MY', shop_type: 'CB', status: 'AUTHORIZED', last_sync_at: fmt(BASE_EPOCH - 1800), credential_masked: '****-****-9c11' },
-    { id: 3, platform: 'Shopee', name: 'TH 美妆店', external_store_id: '220103', region: '泰国 TH', shop_type: 'LOCAL', status: 'AUTHORIZING', last_sync_at: null, credential_masked: null },
-    { id: 4, platform: 'Shopee', name: 'ID 家居店', external_store_id: '221204', region: '印尼 ID', shop_type: 'LOCAL', status: 'UNAUTHORIZED', last_sync_at: null, credential_masked: null },
+    { id: 1, platform: 'Shopee', name: 'SG 旗舰店', external_store_id: '218001', region: 'SG', shop_type: 'local', status: 'authorized', last_sync_at: fmt(BASE_EPOCH - 600), credential_masked: '****-****-3f2a' },
+    { id: 2, platform: 'Shopee', name: 'MY 生活馆', external_store_id: '219002', region: 'MY', shop_type: 'cross_border', status: 'authorized', last_sync_at: fmt(BASE_EPOCH - 1800), credential_masked: '****-****-9c11' },
+    { id: 3, platform: 'Shopee', name: 'TH 美妆店', external_store_id: '220103', region: 'TH', shop_type: 'local', status: 'authorizing', last_sync_at: null, credential_masked: null },
+    { id: 4, platform: 'Shopee', name: 'ID 家居店', external_store_id: '221204', region: 'ID', shop_type: 'local', status: 'unauthorized', last_sync_at: null, credential_masked: null },
   ],
   'global-trade': [
-    { id: 101, platform: 'Shopee', name: 'US 户外旗舰', external_store_id: '301001', region: '美国 US', shop_type: 'LOCAL', status: 'AUTHORIZED', last_sync_at: fmt(BASE_EPOCH - 900), credential_masked: '****-****-77be' },
-    { id: 102, platform: 'Shopee', name: 'PH 数码', external_store_id: '302002', region: '菲律宾 PH', shop_type: 'CB', status: 'AUTHORIZED', last_sync_at: fmt(BASE_EPOCH - 2400), credential_masked: '****-****-0a44' },
+    { id: 101, platform: 'Shopee', name: 'US 户外旗舰', external_store_id: '301001', region: 'US', shop_type: 'local', status: 'authorized', last_sync_at: fmt(BASE_EPOCH - 900), credential_masked: '****-****-77be' },
+    { id: 102, platform: 'Shopee', name: 'PH 数码', external_store_id: '302002', region: 'PH', shop_type: 'cross_border', status: 'authorized', last_sync_at: fmt(BASE_EPOCH - 2400), credential_masked: '****-****-0a44' },
   ],
   pacific: [
-    { id: 201, platform: 'Shopee', name: 'VN 家居', external_store_id: '401001', region: '越南 VN', shop_type: 'LOCAL', status: 'AUTHORIZED', last_sync_at: fmt(BASE_EPOCH - 3600), credential_masked: '****-****-55d0' },
+    { id: 201, platform: 'Shopee', name: 'VN 家居', external_store_id: '401001', region: 'VN', shop_type: 'local', status: 'authorized', last_sync_at: fmt(BASE_EPOCH - 3600), credential_masked: '****-****-55d0' },
   ],
 };
 
@@ -138,7 +140,6 @@ function seedOrders(storeId: number, count: number): OrderRow[] {
   return rows;
 }
 
-/** 每个店铺的商品/订单/库存数量（Demo 内随机性来自固定公式，保证可复现） */
 const STORE_SIZES: Record<number, number> = {
   1: 24, 2: 18, 3: 12, 4: 0,
   101: 16, 102: 20,
@@ -156,9 +157,6 @@ for (const [idStr, size] of Object.entries(STORE_SIZES)) {
   mockInventoryByStore[storeId] = seedInventory(products);
   mockOrdersByStore[storeId] = seedOrders(storeId, size === 0 ? 0 : Math.max(6, size));
 }
-
-/** 全部店铺 id（用于 lookup） */
-export const allStoreIds: number[] = Object.keys(STORE_SIZES).map(Number);
 
 /** 按 id 查找店铺（跨组织数据库） */
 export function findMockStore(storeId: number): WorkbenchStore | undefined {
@@ -204,7 +202,6 @@ export function buildOrderDetail(storeId: number, orderSn: string): OrderDetail 
       { item_id: storeId * 1000 + 102, item_name: '便携不锈钢保温杯 2 号', model_sku: 'CUP-02', quantity_purchased: 2 },
     ],
     package_list: [{ package_number: 'PKG-0001', logistic_status: 'LOGISTICS_REQUEST_CREATED' }],
-    // PII 默认脱敏：name/phone/full_address 均为占位符，masked=true。
     recipient_address: {
       name: '王**',
       phone: '09** *** ***',
@@ -218,3 +215,49 @@ export function buildInventoryItem(storeId: number, itemId: number): InventoryRo
   const list = mockInventoryByStore[storeId] || [];
   return list.find((r) => r.item_id === itemId) || null;
 }
+
+/* ------------------------------- 凭证 / 同步 Mock ------------------------------- */
+
+export function buildMockCredentialStatus(store: WorkbenchStore | undefined): CredentialStatus {
+  const present = Boolean(store?.credential_masked);
+  return {
+    store_id: store?.id ?? 0,
+    store_status: store?.status,
+    present,
+    has_access_token: present,
+    has_refresh_token: present,
+    credentials: present
+      ? [{ kind: 'access_token', status: 'active', masked: store?.credential_masked }]
+      : [],
+  };
+}
+
+export function buildMockCredentialExpiry(store: WorkbenchStore | undefined): CredentialExpiry {
+  const present = Boolean(store?.credential_masked);
+  return {
+    store_id: store?.id ?? 0,
+    threshold_seconds: 86400,
+    has_expiring: false,
+    should_refresh: !present,
+    refresh_reason: present ? null : 'missing_refresh_token',
+    credentials: [],
+  };
+}
+
+const MOCK_NOW = fmt(BASE_EPOCH - 300);
+
+export const mockSyncConfigsByOrg: Record<string, SyncConfig[]> = {
+  starlight: [
+    { id: 1, store_id: 1, resource: 'products', job_type: 'incremental', sync_type: 'incremental', enabled: true, interval_minutes: 60, scope: { page_size: 50 }, last_run_at: MOCK_NOW, last_status: 'success', last_count: 24, next_run_at: fmt(BASE_EPOCH + 3300) },
+    { id: 2, store_id: 1, resource: 'orders', job_type: 'incremental', sync_type: 'incremental', enabled: true, interval_minutes: 30, scope: { page_size: 50 }, last_run_at: MOCK_NOW, last_status: 'partial_success', last_count: 18, next_run_at: fmt(BASE_EPOCH + 1500) },
+    { id: 3, store_id: 2, resource: 'inventory', job_type: 'incremental', sync_type: 'incremental', enabled: false, interval_minutes: 120, scope: {}, last_status: null, last_count: 0, next_run_at: null },
+  ],
+};
+
+export const mockSyncJobsByOrg: Record<string, SyncJob[]> = {
+  starlight: [
+    { id: 41, store_id: 1, resource: 'products', job_type: 'incremental', sync_type: 'incremental', status: 'success', attempts: 1, started_at: fmt(BASE_EPOCH - 360), finished_at: MOCK_NOW, error: null, stats: { resource: 'products', fetched: 24, created: 2, updated: 22, skipped: 0, pages: 1, truncated: false, errors: [], duration_ms: 820 } },
+    { id: 40, store_id: 1, resource: 'orders', job_type: 'incremental', sync_type: 'incremental', status: 'partial_success', attempts: 1, started_at: fmt(BASE_EPOCH - 1900), finished_at: fmt(BASE_EPOCH - 1800), error: 'timeout: deadline exceeded', stats: { resource: 'orders', fetched: 18, created: 3, updated: 15, skipped: 0, pages: 2, truncated: true, errors: ['timeout'], duration_ms: 540000 } },
+    { id: 39, store_id: 2, resource: 'inventory', job_type: 'full', sync_type: 'full', status: 'failed', attempts: 3, started_at: fmt(BASE_EPOCH - 4000), finished_at: fmt(BASE_EPOCH - 3900), error: 'AuthenticationError: 凭证失效', stats: { resource: 'inventory', fetched: 0, created: 0, updated: 0, skipped: 0, pages: 0, errors: ['auth'], duration_ms: 1000 } },
+  ],
+};

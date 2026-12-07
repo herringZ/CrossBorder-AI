@@ -1,30 +1,12 @@
 import { useState } from 'react';
-import {
-  Button,
-  Card,
-  Descriptions,
-  Drawer,
-  Input,
-  Select,
-  Space,
-  Table,
-  Tag,
-  Typography,
-  message,
-} from 'antd';
+import { Button, Card, Descriptions, Drawer, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useSession } from '../context/SessionContext';
 import { useAsync } from '../hooks/useAsync';
 import { getProduct, listProducts, listStores } from '../api/workbench';
-import {
-  DataSourceTag,
-  EmptyBlock,
-  ErrorBlock,
-  LoadingBlock,
-  PageHeader,
-  ReadOnlyAlert,
-} from '../components/PageState';
+import { DataSourceTag, EmptyBlock, ErrorBlock, LoadingBlock, PageHeader, ReadOnlyAlert } from '../components/PageState';
+import { fmtIso } from '../utils/format';
 import type { ProductDetail, ProductRow } from '../types';
 
 const STATUS_OPTIONS = [
@@ -33,22 +15,11 @@ const STATUS_OPTIONS = [
   { value: 'BANNED', label: 'BANNED（已下架）' },
 ];
 
-function fmtTime(epochSeconds?: number | null): string {
-  if (!epochSeconds) return '-';
-  const d = new Date(epochSeconds * 1000);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
 export default function Products() {
   const session = useSession();
-  const { activeOrgRef, dataSource, token, orgEpoch } = session;
+  const { dataSource } = session;
 
-  const stores = useAsync(
-    () => listStores({ dataSource, token, orgRef: activeOrgRef || '' }),
-    [activeOrgRef, dataSource, orgEpoch],
-  );
-
+  const stores = useAsync(() => listStores(session.api), [dataSource, session.orgEpoch, session.activeOrgRef]);
   const [storeId, setStoreId] = useState<number | null>(null);
   const effectiveStoreId = storeId ?? stores.data?.[0]?.id ?? null;
 
@@ -63,16 +34,15 @@ export default function Products() {
 
   const products = useAsync(
     () => {
-      if (effectiveStoreId === null) {
-        return Promise.resolve({ items: [], page: { total_count: 0, mock: true } });
-      }
-      return listProducts(
-        { dataSource, token, orgRef: activeOrgRef || '' },
-        effectiveStoreId,
-        { offset: (page - 1) * pageSize, page_size: pageSize, keyword, item_status: status },
-      );
+      if (effectiveStoreId === null) return Promise.resolve({ items: [], page: { total_count: 0 } });
+      return listProducts(session.api, effectiveStoreId, {
+        offset: (page - 1) * pageSize,
+        page_size: pageSize,
+        keyword,
+        item_status: status,
+      });
     },
-    [effectiveStoreId, page, pageSize, keyword, status, activeOrgRef, dataSource, orgEpoch],
+    [effectiveStoreId, page, pageSize, keyword, status, dataSource, session.orgEpoch, session.activeOrgRef],
   );
 
   const openDetail = async (itemId: number) => {
@@ -81,7 +51,7 @@ export default function Products() {
     setDetailLoading(true);
     setDetail(null);
     try {
-      const d = await getProduct({ dataSource, token, orgRef: activeOrgRef || '' }, effectiveStoreId, itemId);
+      const d = await getProduct(session.api, effectiveStoreId, itemId);
       setDetail(d);
     } catch (e) {
       message.error(e instanceof Error ? e.message : '加载详情失败');
@@ -91,44 +61,35 @@ export default function Products() {
   };
 
   const columns: TableColumnsType<ProductRow> = [
-    { title: '商品ID', dataIndex: 'item_id', key: 'item_id', width: 140 },
+    { title: '商品ID', dataIndex: 'item_id', key: 'item_id', width: 150 },
     {
       title: '状态',
       dataIndex: 'item_status',
       key: 'item_status',
       width: 110,
-      render: (v: string) => <Tag color={v === 'NORMAL' ? 'green' : v === 'BANNED' ? 'red' : 'default'}>{v}</Tag>,
+      render: (v: string | null) => <Tag color={v === 'NORMAL' ? 'green' : v === 'BANNED' ? 'red' : 'default'}>{v || '-'}</Tag>,
     },
     { title: '名称', dataIndex: 'item_name', key: 'item_name', render: (v: string | null) => v || '-' },
-    {
-      title: '更新时间',
-      dataIndex: 'update_time',
-      key: 'update_time',
-      width: 170,
-      render: (v: number | null) => fmtTime(v),
-    },
-    {
-      title: '操作',
-      key: 'op',
-      width: 90,
-      render: (_: unknown, row) => (
-        <a onClick={() => openDetail(row.item_id)}>详情</a>
-      ),
-    },
+    { title: '最后同步', dataIndex: 'synced_at', key: 'synced_at', width: 175, render: (v: string | null) => fmtIso(v) },
+    { title: '操作', key: 'op', width: 90, render: (_: unknown, row) => <a onClick={() => openDetail(row.item_id)}>详情</a> },
   ];
 
   const total = products.data?.page?.total_count ?? products.data?.items?.length ?? 0;
 
   return (
     <div>
-      <PageHeader title="商品管理" sub="商品只读列表 / 搜索 / 筛选 / 分页 / 详情" extra={<DataSourceTag dataSource={dataSource} />} />
-      <ReadOnlyAlert />
+      <PageHeader title="商品管理" sub="商品只读列表 / 搜索 / 筛选 / 分页 / 详情（本地同步镜像）" extra={<DataSourceTag dataSource={dataSource} />} />
+      <ReadOnlyAlert>
+        <Typography.Text type="secondary">
+          本页只读，数据来自 P2.8 同步任务写入的**本地镜像**（含「最后同步」时间）。若列表为空，请先在“同步任务”页执行一次同步。
+        </Typography.Text>
+      </ReadOnlyAlert>
 
       <Card size="small" style={{ marginBottom: 16 }}>
         <Space wrap>
           <span>店铺</span>
           <Select
-            style={{ width: 200 }}
+            style={{ width: 220 }}
             value={effectiveStoreId ?? undefined}
             placeholder={stores.loading ? '加载店铺…' : '选择店铺'}
             onChange={(v) => {
@@ -179,7 +140,7 @@ export default function Products() {
         ) : products.error ? (
           <ErrorBlock message={products.error} onRetry={products.reload} />
         ) : !products.data || products.data.items.length === 0 ? (
-          <EmptyBlock description="暂无商品（可尝试切换店铺或调整筛选）" />
+          <EmptyBlock description="暂无商品（可切换店铺、调整筛选，或先执行同步）" />
         ) : (
           <Table
             rowKey="item_id"
@@ -202,39 +163,36 @@ export default function Products() {
         )}
       </Card>
 
-      <Drawer
-        open={detailOpen}
-        title={detail ? `商品详情 · ${detail.item_id}` : '商品详情'}
-        width={520}
-        onClose={() => setDetailOpen(false)}
-      >
+      <Drawer open={detailOpen} title={detail ? `商品详情 · ${detail.item_id}` : '商品详情'} width={520} onClose={() => setDetailOpen(false)}>
         {detailLoading ? (
           <LoadingBlock tip="加载详情…" />
         ) : detail ? (
-          <Descriptions column={1} bordered size="small">
-            <Descriptions.Item label="商品ID">{detail.item_id}</Descriptions.Item>
-            <Descriptions.Item label="名称">{detail.item_name || '-'}</Descriptions.Item>
-            <Descriptions.Item label="SKU">{detail.item_sku || '-'}</Descriptions.Item>
-            <Descriptions.Item label="分类ID">{detail.category_id ?? '-'}</Descriptions.Item>
-            <Descriptions.Item label="状态">
-              <Tag color={detail.item_status === 'NORMAL' ? 'green' : 'red'}>{detail.item_status}</Tag>
-            </Descriptions.Item>
-            <Descriptions.Item label="价格">
-              {(detail.price_info || []).length
-                ? (detail.price_info || [])
-                    .map((p) => `${p.currency || ''} ${p.current_price ?? p.original_price ?? '-'}`)
-                    .join(' / ')
-                : '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="重量">{detail.weight || '-'}</Descriptions.Item>
-            <Descriptions.Item label="是否多规格">{detail.has_model ? '是' : '否'}</Descriptions.Item>
-            <Descriptions.Item label="可用库存">
-              {detail.stock_info_v2?.summary_info?.total_available_stock ?? '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="预留库存">
-              {detail.stock_info_v2?.summary_info?.total_reserved_stock ?? '-'}
-            </Descriptions.Item>
-          </Descriptions>
+          <>
+            <Descriptions column={1} bordered size="small" style={{ marginBottom: 16 }}>
+              <Descriptions.Item label="商品ID">{detail.item_id}</Descriptions.Item>
+              <Descriptions.Item label="名称">{detail.item_name || '-'}</Descriptions.Item>
+              <Descriptions.Item label="SKU">{detail.item_sku || '-'}</Descriptions.Item>
+              <Descriptions.Item label="分类ID">{detail.category_id ?? '-'}</Descriptions.Item>
+              <Descriptions.Item label="状态">
+                <Tag color={detail.item_status === 'NORMAL' ? 'green' : 'red'}>{detail.item_status || '-'}</Tag>
+              </Descriptions.Item>
+              <Descriptions.Item label="是否多规格">{detail.has_model ? '是' : '否'}</Descriptions.Item>
+              <Descriptions.Item label="最后同步">{fmtIso(detail.synced_at)}</Descriptions.Item>
+            </Descriptions>
+            <Typography.Title level={5}>SKU / 规格</Typography.Title>
+            <Table
+              rowKey={(r) => String(r.model_id ?? r.model_sku)}
+              size="small"
+              pagination={false}
+              dataSource={detail.skus || []}
+              locale={{ emptyText: '无 SKU（单规格）' }}
+              columns={[
+                { title: 'Model ID', dataIndex: 'model_id', render: (v: number | null) => v ?? '-' },
+                { title: 'Model SKU', dataIndex: 'model_sku', render: (v: string | null) => v || '-' },
+                { title: '状态', dataIndex: 'model_status', render: (v: string | null) => v || '-' },
+              ]}
+            />
+          </>
         ) : (
           <Typography.Text type="secondary">无详情</Typography.Text>
         )}
