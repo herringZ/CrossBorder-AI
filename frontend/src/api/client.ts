@@ -130,6 +130,10 @@ export function httpPatch<T>(ctx: ApiContext, path: string, body?: unknown): Pro
   return request<T>(ctx, 'PATCH', path, { body });
 }
 
+export function httpPut<T>(ctx: ApiContext, path: string, body?: unknown): Promise<T> {
+  return request<T>(ctx, 'PUT', path, { body });
+}
+
 export function httpDelete<T>(ctx: ApiContext, path: string, query?: Record<string, unknown>): Promise<T> {
   return request<T>(ctx, 'DELETE', path, { query });
 }

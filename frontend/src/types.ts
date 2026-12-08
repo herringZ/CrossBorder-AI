@@ -508,3 +508,224 @@ export interface DataQualityReport {
   summary: DataQualitySummary;
   checks: DataQualityCheck[];
 }
+
+/* ============================= P2.10-10 AI 运营工作台 ============================= */
+//
+// 说明：AI 工作台**不计算任何指标**——KPI 全部来自后端 stats API（/api/v1/stats/*），
+// 分析/对话/建议/报告的指标均来自后端只读服务；LLM 仅「理解/解释/建议」。
+// 对外结构对齐后端 P2.10 Agent Runtime / 运营建议 / 日报周报 的视图。
+
+/** 只读工具声明（GET /api/v1/agent/tools；无 secret/PII） */
+export interface AgentToolSpec {
+  name: string;
+  description: string;
+  category: string;
+  read_only: boolean;
+  requires_store: boolean;
+  input_schema?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
+}
+
+/** 会话视图（GET /api/v1/agent/sessions*） */
+export interface AgentSession {
+  id: number;
+  title: string | null;
+  current_store_id: number | null;
+  time_range: Record<string, unknown>;
+  status: string;
+  message_count: number;
+  last_activity_at: string | null;
+  created_at: string | null;
+}
+
+export type AgentMessageRole = 'user' | 'assistant' | 'system' | string;
+
+/** 助手消息 payload（工具调用摘要 + 数据依据 + 校验/限制） */
+export interface AgentMessagePayload {
+  intent?: string | null;
+  tool?: string | null;
+  status?: string;
+  data_source?: string;
+  data_as_of?: string | null;
+  is_mock?: boolean;
+  verified?: boolean;
+  guard?: Record<string, unknown>;
+  warnings?: string[];
+  limitations?: string[];
+  execution_id?: number;
+}
+
+export interface AgentMessage {
+  id: number;
+  role: AgentMessageRole;
+  content: string;
+  payload: AgentMessagePayload | null;
+  created_at: string | null;
+}
+
+export type AgentExecutionStatus = 'success' | 'degraded' | 'rejected' | 'failed' | string;
+
+/** 执行记录（GET /api/v1/agent/sessions/{id}/executions；审计，无 secret） */
+export interface AgentExecution {
+  id: number;
+  intent: string;
+  tool: string | null;
+  params: Record<string, unknown> | null;
+  status: AgentExecutionStatus;
+  is_mock: boolean;
+  data_as_of: string | null;
+  warnings: string[] | null;
+  limitations: string[] | null;
+  result_summary?: string | null;
+  error_code?: string | null;
+  latency_ms?: number | null;
+  request_id?: string | null;
+  created_at: string | null;
+}
+
+/** 发送消息返回（POST /api/v1/agent/sessions/{id}/messages） */
+export interface AgentTurnResult {
+  session_id: number;
+  message_id: number;
+  execution_id: number;
+  intent: string;
+  tool: string | null;
+  params: Record<string, unknown>;
+  status: AgentExecutionStatus;
+  answer: string;
+  backend_summary: string;
+  verified: boolean;
+  guard: Record<string, unknown>;
+  data: unknown;
+  data_source: string;
+  data_as_of: string | null;
+  is_mock: boolean;
+  warnings: string[];
+  limitations: string[];
+  generated_at: string;
+}
+
+/** 分析结论（后端确定性规则，可追溯 metric_refs） */
+export interface AnalysisFinding {
+  code: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  title: string;
+  detail: string;
+  metric_refs?: string[];
+  recommended_action?: string | null;
+}
+
+/** LLM 洞察（叙述；与 metrics 严格隔离） */
+export interface AnalysisAIInsight {
+  provider: string;
+  model: string;
+  provider_type: string;
+  is_mock: boolean;
+  summary?: string;
+  key_observations?: string[];
+  risks?: string[];
+  recommendations?: string[];
+  verified?: boolean;
+  guard?: Record<string, unknown>;
+  latency_ms?: number;
+  request_id?: string | null;
+  generated_at?: string;
+}
+
+/** 统一分析信封（AnalysisEnvelope 的只读视图） */
+export interface AnalysisEnvelope {
+  analysis_type: string;
+  analysis_version: string;
+  org_scope?: string;
+  store_id: number | null;
+  time_range?: Record<string, unknown>;
+  generated_at?: string;
+  data_as_of: string | null;
+  data_source: string;
+  is_mock: boolean;
+  metrics: Record<string, unknown>;
+  findings: AnalysisFinding[];
+  warnings: string[];
+  evidence?: Record<string, unknown>;
+  limitations: string[];
+  ai_insight: AnalysisAIInsight | null;
+  data_sufficiency: { sufficient: boolean; reason: string; row_basis?: Record<string, unknown> };
+}
+
+/** 运营建议 / 待办 */
+export type SuggestionStatus = 'pending' | 'accepted' | 'dismissed' | 'completed' | string;
+export type SuggestionPriority = 'low' | 'medium' | 'high' | 'critical' | string;
+
+export interface OperationSuggestion {
+  id: number;
+  store_id: number | null;
+  status: SuggestionStatus;
+  priority: SuggestionPriority;
+  source: string;
+  source_ref?: string | null;
+  analysis_type?: string | null;
+  code?: string | null;
+  title: string;
+  detail: string;
+  recommended_action?: string | null;
+  metric_refs: string[];
+  payload?: Record<string, unknown> | null;
+  decided_by_user_id?: number | null;
+  decided_at?: string | null;
+  decision_note?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+/** 日报 / 周报 */
+export type ReportType = 'daily' | 'weekly';
+export type OperationReportStatus = 'pending' | 'ready' | 'stale' | 'failed' | string;
+export type ReportTrigger = 'manual' | 'scheduled' | 'regenerate' | string;
+
+export interface ReportSchedule {
+  id: number;
+  store_id: number | null;
+  report_type: ReportType | string;
+  timezone: string;
+  enabled: boolean;
+  schedule_hour: number;
+  schedule_minute: number;
+  schedule_weekday: number;
+  last_run_at: string | null;
+  last_period_key: string | null;
+}
+
+export interface OperationReportContent {
+  store_id: number | null;
+  overview: StatsOverview;
+  analyses: Record<string, AnalysisEnvelope>;
+  findings: Array<AnalysisFinding & { analysis_type: string }>;
+  data_cutoff: string | null;
+}
+
+export interface OperationReport {
+  id: number;
+  store_id: number | null;
+  report_type: ReportType | string;
+  status: OperationReportStatus;
+  trigger: ReportTrigger;
+  timezone: string;
+  period_start: string | null;
+  period_end: string | null;
+  period_label: string | null;
+  period_key: string | null;
+  data_cutoff: string | null;
+  data_source: string;
+  is_mock: boolean;
+  version: number;
+  attempt: number;
+  idempotency_key?: string | null;
+  summary: string;
+  content?: OperationReportContent | null;
+  warnings: string[] | null;
+  limitations: string[] | null;
+  error_code: string | null;
+  generated_at: string | null;
+  created_at?: string | null;
+  idempotent?: boolean;
+}

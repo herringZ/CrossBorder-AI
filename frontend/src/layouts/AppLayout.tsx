@@ -17,11 +17,14 @@ import {
   ApartmentOutlined,
   ApiOutlined,
   AppstoreOutlined,
+  BulbOutlined,
   ClusterOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   FieldTimeOutlined,
+  FileTextOutlined,
   LogoutOutlined,
+  MessageOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
@@ -37,6 +40,17 @@ import { DataSourceTag } from '../components/PageState';
 const { Header, Sider, Content } = Layout;
 
 const menuItems: MenuProps['items'] = [
+  {
+    key: 'ai-workbench',
+    icon: <RobotOutlined />,
+    label: 'AI 工作台',
+    children: [
+      { key: '/ai', icon: <DashboardOutlined />, label: 'AI 首页' },
+      { key: '/ai/chat', icon: <MessageOutlined />, label: 'AI 对话' },
+      { key: '/ai/suggestions', icon: <BulbOutlined />, label: '运营建议' },
+      { key: '/ai/reports', icon: <FileTextOutlined />, label: '日报 / 周报' },
+    ],
+  },
   { key: '/overview', icon: <DashboardOutlined />, label: '运营总览' },
   { key: '/stores', icon: <ShopOutlined />, label: '店铺管理' },
   { key: '/products', icon: <AppstoreOutlined />, label: '商品管理' },
@@ -65,6 +79,11 @@ const menuItems: MenuProps['items'] = [
 ];
 
 const breadcrumbNameMap: Record<string, string> = {
+  '/ai': 'AI 工作台',
+  '/ai/chat': 'AI 对话',
+  '/ai/analysis': '分析详情',
+  '/ai/suggestions': '运营建议',
+  '/ai/reports': '日报 / 周报',
   '/overview': '运营总览',
   '/stores': '店铺管理',
   '/products': '商品管理',
@@ -131,7 +150,7 @@ export default function AppLayout() {
           theme="dark"
           mode="inline"
           selectedKeys={selectedKeys}
-          defaultOpenKeys={['tools', 'system']}
+          defaultOpenKeys={['ai-workbench', 'tools', 'system']}
           items={menuItems}
           onClick={({ key }) => {
             if (key.startsWith('/')) navigate(key);
@@ -166,7 +185,7 @@ export default function AppLayout() {
               }))}
             />
             <DataSourceTag dataSource={session.dataSource} />
-            <Tag color="blue">P2.9 · Live 工作台</Tag>
+            <Tag color="blue">P2.10 · AI 工作台</Tag>
             <Dropdown
               menu={{
                 items: userMenu,

@@ -12,6 +12,11 @@ import Architecture from './pages/Architecture';
 import Account from './pages/Account';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import AiHome from './pages/ai/AiHome';
+import AiChat from './pages/ai/AiChat';
+import AiAnalysis from './pages/ai/AiAnalysis';
+import AiSuggestions from './pages/ai/AiSuggestions';
+import AiReports from './pages/ai/AiReports';
 import { useSession } from './context/SessionContext';
 
 /** 鉴权守卫：未登录跳转登录页。 */
@@ -45,6 +50,12 @@ export default function App() {
       >
         <Route index element={<Navigate to="/overview" replace />} />
         <Route path="overview" element={<Overview />} />
+        {/* P2.10-10 AI 运营工作台 */}
+        <Route path="ai" element={<AiHome />} />
+        <Route path="ai/chat" element={<AiChat />} />
+        <Route path="ai/analysis" element={<AiAnalysis />} />
+        <Route path="ai/suggestions" element={<AiSuggestions />} />
+        <Route path="ai/reports" element={<AiReports />} />
         <Route path="stores" element={<Stores />} />
         <Route path="products" element={<Products />} />
         <Route path="orders" element={<Orders />} />
