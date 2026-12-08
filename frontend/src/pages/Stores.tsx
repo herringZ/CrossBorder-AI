@@ -37,6 +37,7 @@ import {
   createStoreMock,
   getCredentialExpiry,
   getCredentialStatus,
+  getStoreAuthorization,
   listStores,
   oauthAuthorize,
   reauthStore,
@@ -162,6 +163,7 @@ export default function Stores() {
   const [detail, setDetail] = useState<WorkbenchStore | null>(null);
   const [credStatus, setCredStatus] = useState<CredentialStatus | null>(null);
   const [credExpiry, setCredExpiry] = useState<CredentialExpiry | null>(null);
+  const [authInfo, setAuthInfo] = useState<any | null>(null);
   const [credLoading, setCredLoading] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [testing, setTesting] = useState(false);
@@ -177,6 +179,7 @@ export default function Stores() {
     setCredLoading(true);
     setCredStatus(null);
     setCredExpiry(null);
+    setAuthInfo(null);
     try {
       const [s, e] = await Promise.all([
         getCredentialStatus(session.api, storeId),
@@ -184,6 +187,7 @@ export default function Stores() {
       ]);
       setCredStatus(s);
       setCredExpiry(e);
+      getStoreAuthorization(session.api, storeId).then(setAuthInfo).catch(() => setAuthInfo(null));
     } catch (err) {
       message.error(err instanceof Error ? err.message : '加载凭证状态失败');
     } finally {
@@ -484,6 +488,27 @@ export default function Stores() {
                   <Descriptions.Item label="是否应刷新">{credExpiry?.should_refresh ? <Tag color="orange">建议刷新（{credExpiry?.refresh_reason || '-'}）</Tag> : <Tag color="green">否</Tag>}
                   </Descriptions.Item>
                 </Descriptions>
+              )}
+            </Card>
+
+            <Card size="small" title="授权全貌（拿到店铺即拿全部授权）" style={{ marginBottom: 12 }}>
+              {authInfo ? (
+                <Descriptions column={1} size="small">
+                  <Descriptions.Item label="授权方式">{authInfo.auth_method || 'oauth'}</Descriptions.Item>
+                  <Descriptions.Item label="Token 状态">{authInfo.token_status || '-'}</Descriptions.Item>
+                  <Descriptions.Item label="Token 到期">{fmtIso(authInfo.token_expires_at)}</Descriptions.Item>
+                  <Descriptions.Item label="平台应用凭证">
+                    {authInfo.app_credential?.configured
+                      ? `已配置（${authInfo.app_credential.mode}，掩码 ${authInfo.app_credential.app_secret_masked}）`
+                      : '未配置'}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="本店凭证数">{(authInfo.credentials || []).length}</Descriptions.Item>
+                  <Descriptions.Item label="可用于平台调用">
+                    {authInfo.usable ? <Tag color="green">是</Tag> : <Tag color="red">否</Tag>}
+                  </Descriptions.Item>
+                </Descriptions>
+              ) : (
+                <Typography.Text type="secondary">（Mock 模式或未取到授权全貌）</Typography.Text>
               )}
             </Card>
 

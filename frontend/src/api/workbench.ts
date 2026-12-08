@@ -213,6 +213,13 @@ export async function getCredentialStatus(ctx: ApiContext, storeId: number): Pro
   return delay(buildMockCredentialStatus(findMockStore(storeId)));
 }
 
+export async function getStoreAuthorization(ctx: ApiContext, storeId: number): Promise<any | null> {
+  if (ctx.dataSource === 'live') {
+    return httpGet<any>(ctx, `/api/v1/stores/${storeId}/authorization`);
+  }
+  return null;
+}
+
 export async function getCredentialExpiry(
   ctx: ApiContext,
   storeId: number,
