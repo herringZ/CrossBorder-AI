@@ -592,3 +592,56 @@ def test_api_usage_by_org(api_client):
     assert body["organization_id"] == 1
     assert body["calls"] == 1 and body["total_tokens"] == 15
     assert abs(body["cost_usd"] - 0.02) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# 10. REV-AI-04：GET /ai/providers 平台管理员限定 + 最小暴露
+# ---------------------------------------------------------------------------
+_MINIMAL_FIELDS = {"name", "provider_type", "enabled", "available", "default", "has_api_key"}
+
+
+def test_api_list_providers_minimal_exposure(api_client):
+    """REV-AI-04：列表仅暴露最小字段；不含 base_url/model/api_key_masked。"""
+    r = api_client.get("/api/v1/ai/providers")
+    assert r.status_code == 200
+    data = r.json()
+    assert {p["name"] for p in data["providers"]} == {"oa", "m"}
+    for p in data["providers"]:
+        assert "base_url" not in p, "不得暴露内部端点 base_url"
+        assert "model" not in p, "不得暴露 model"
+        assert "api_key_masked" not in p, "不得暴露密钥末 4 位"
+        assert set(p) <= _MINIMAL_FIELDS
+        assert "has_api_key" in p
+    assert API_KEY not in r.text
+
+
+def _patch_settings(monkeypatch, *, app_env: str, admin_ids: str) -> None:
+    """就地改写进程级 Settings 单例（monkeypatch 自动回滚），用于模拟生产门禁。"""
+    from app.core.config import get_settings
+
+    s = get_settings()
+    monkeypatch.setattr(s, "app_env", app_env, raising=False)
+    monkeypatch.setattr(s, "ai_platform_admin_user_ids", admin_ids, raising=False)
+
+
+def test_api_list_providers_prod_no_admin_403(api_client, monkeypatch):
+    """生产未配置平台管理员 -> fail-closed 403（不向普通成员暴露 provider 信息）。"""
+    _patch_settings(monkeypatch, app_env="production", admin_ids="")
+    r = api_client.get("/api/v1/ai/providers")
+    assert r.status_code == 403
+
+
+def test_api_list_providers_prod_admin_ok_minimal(api_client, monkeypatch):
+    """生产配置了平台管理员（当前 user_id=7）-> 200 且仍为最小暴露。"""
+    _patch_settings(monkeypatch, app_env="production", admin_ids="7")
+    r = api_client.get("/api/v1/ai/providers")
+    assert r.status_code == 200
+    for p in r.json()["providers"]:
+        assert set(p) <= _MINIMAL_FIELDS
+        assert "base_url" not in p and "api_key_masked" not in p
+
+
+def test_api_list_providers_prod_non_admin_403(api_client, monkeypatch):
+    """生产配置了管理员但当前用户不在白名单 -> 403。"""
+    _patch_settings(monkeypatch, app_env="production", admin_ids="999")
+    assert api_client.get("/api/v1/ai/providers").status_code == 403

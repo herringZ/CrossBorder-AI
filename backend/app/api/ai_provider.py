@@ -2,10 +2,16 @@
 
 端点（前缀 ``/api/v1/ai``，全部需认证；写操作需 owner/admin）：
 
-- ``GET  /ai/providers``                provider 列表（**掩码安全视图**，无明文密钥）+ 全局开关
+- ``GET  /ai/providers``                provider 列表（**平台管理员 + 最小暴露**；REV-AI-04）+ 全局开关
 - ``POST /ai/providers/{name}/test``    测试连接（只读探测，返回非敏感诊断）
 - ``POST /ai/providers/{name}/enabled`` 启用/禁用某个 provider
 - ``GET  /ai/usage``                    当前组织 LLM 调用量 / token / 成本估算 / 平均耗时
+
+REV-AI-04（P2.10 安全审查）：``GET /ai/providers`` 原为**任意认证成员**可读全局 ``base_url``/
+``model``/``api_key_masked`` 等信息面过大的问题。修复为：
+1) **平台管理员**限定（与 test/enabled 一致，生产未配置管理员时 fail-closed 403）；
+2) **最小暴露**：仅返回非敏感字段（name/provider_type/enabled/available/default/has_api_key），
+   **不含** base_url（内部端点拓扑）、model、api_key_masked（密钥末4位）与成本单价。
 
 安全/合规：
 - 认证 + 多租户：``get_tenant_context``（org 仅服务端解析，绝不信任客户端 org）；
@@ -59,16 +65,41 @@ class ProviderToggleIn(BaseModel):
     enabled: bool
 
 
+# REV-AI-04：provider 列表「最小暴露」字段白名单。
+# 仅暴露非敏感的运行态信息；**不**返回 base_url（内部端点拓扑）、model、
+# api_key_masked（密钥末 4 位，仍属信息泄漏面）与成本单价等内部/敏感字段。
+_MINIMAL_PROVIDER_FIELDS = (
+    "name",
+    "provider_type",
+    "enabled",
+    "available",
+    "default",
+    "has_api_key",
+)
+
+
+def _minimal_provider_view(view: dict) -> dict:
+    """把 ``registry.list_providers()`` 的安全视图裁剪为最小暴露字段白名单。"""
+    return {key: view.get(key) for key in _MINIMAL_PROVIDER_FIELDS if key in view}
+
+
 @router.get("/providers")
 def list_providers(
     ctx: TenantContext = Depends(get_tenant_context),
     registry: ProviderRegistry = Depends(get_provider_registry),
 ) -> dict:
-    """列出 provider（无明文密钥）与全局 AI 开关状态。"""
+    """列出 provider（**平台管理员 + 最小暴露**；REV-AI-04）与全局 AI 开关状态。
+
+    - 仅**平台管理员**（或非生产环境）可读：LLM Provider 为部署级全局配置，
+      生产未配置 ``AI_PLATFORM_ADMIN_USER_IDS`` 时 fail-closed 403（不向普通成员暴露）。
+    - **最小暴露**：只返回 name/provider_type/enabled/available/default/has_api_key；
+      绝不返回 base_url（内部端点拓扑）、model、api_key_masked（密钥末 4 位）、成本单价。
+    """
+    _require_platform_admin(ctx)
     return {
         "global_enabled": registry.global_enabled,
         "default_provider": registry.default_name,
-        "providers": registry.list_providers(),
+        "providers": [_minimal_provider_view(v) for v in registry.list_providers()],
     }
 
 
