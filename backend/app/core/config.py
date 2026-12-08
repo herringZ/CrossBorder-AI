@@ -210,6 +210,21 @@ class Settings(BaseSettings):
     llm_providers: str | None = None
     # 生产环境是否允许 Mock（默认禁止，fail-closed）。
     llm_allow_mock_in_production: bool = False
+
+    # --- P2.11-03 LLM 成本台账 & 配额后端（SEC-M-03）---
+    # 是否启用组织级成本台账（MySQL 持久化 + 原子配额）。关闭则沿用旧内存台账。
+    llm_cost_ledger_enabled: bool = False
+    # 配额后端：memory（进程内，仅单实例/测试）| redis（原子配额，生产强制）。
+    # SEC-M-03：APP_ENV=production 时强制 redis；Redis 不可用则启动/构建 fail-closed
+    # （禁止静默降级到进程内单例，见 app.ai.cost_ledger.build_cost_ledger / validate_quota_backend）。
+    llm_quota_backend: str = "memory"
+    # 组织级日/月成本配额（USD；None=不限）。超额在调用前拒绝（reserve 上界）。
+    llm_daily_cost_quota_usd: float | None = None
+    llm_monthly_cost_quota_usd: float | None = None
+    # 配额周期时区（跨日/跨月按请求发起时刻的本地时区归属）。
+    llm_cost_quota_timezone: str = "Asia/Shanghai"
+    # 成本告警阈值（占比，逗号分隔；默认 0.70,0.85,0.95,1.00）。
+    llm_cost_alert_thresholds: str | None = None
     # --- P2.10-11 AI 安全与数据保护（纵深加固）---
     # 单次 LLM 调用输入字符上限（prompt 总字符数；超限 fail-closed，防 prompt 膨胀/成本放大/超上下文）。
     llm_max_input_chars: int = 8000

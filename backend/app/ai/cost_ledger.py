@@ -80,6 +80,16 @@ DEFAULT_ALERT_THRESHOLDS: tuple[float, ...] = (0.70, 0.85, 0.95, 1.00)
 _MAX_MICRO_CAP = 10**17  # 上限保护（防止异常超大额度溢出）
 
 
+class LLMQuotaBackendError(RuntimeError):
+    """LLM 配额后端不可用/不合规（SEC-M-03）。
+
+    生产（APP_ENV=production）要求 ``LLM_QUOTA_BACKEND=redis`` 且 Redis 可用：
+    - 配置为非 redis（memory 等）→ 拒绝；
+    - Redis 客户端不可用/连接失败 → 拒绝（fail-closed）。
+    该异常**不打印密钥明文**，仅报告配置项名与类型。
+    """
+
+
 # --------------------------------------------------------------------------- #
 # 配置读取（未声明字段时回退环境变量，避免与 core/config.py 归属冲突）
 # --------------------------------------------------------------------------- #
@@ -105,6 +115,15 @@ def _cfg_float(name: str) -> float | None:
 
 def _cfg_timezone() -> str:
     return str(_cfg("llm_cost_quota_timezone", "Asia/Shanghai") or "Asia/Shanghai")
+
+
+def _normalized_env() -> str:
+    return str(_cfg("app_env", "development") or "development").strip().lower()
+
+
+def is_production_env() -> bool:
+    """当前是否为生产环境（APP_ENV=production|prod）。"""
+    return _normalized_env() in ("production", "prod")
 
 
 def _cfg_thresholds() -> tuple[float, ...]:
@@ -829,20 +848,71 @@ def is_cost_ledger_enabled() -> bool:
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _resolve_quota_backend() -> str:
+    backend = str(_cfg("llm_quota_backend", "") or "").strip().lower()
+    if not backend:
+        backend = str(_cfg("rate_limit_backend", "memory") or "memory").strip().lower()
+    return backend
+
+
+def validate_quota_backend(settings=None) -> str:
+    """生产 fail-closed 校验：LLM 配额后端必须是 redis（SEC-M-03）。
+
+    - 非生产：直接返回解析到的后端名（可为 memory）。
+    - 生产且启用成本台账：``LLM_QUOTA_BACKEND`` 非 redis → 抛 ``LLMQuotaBackendError``。
+    - 生产但未启用成本台账：不阻断（不涉及配额），仅返回后端名。
+
+    供启动期（``app.main`` lifespan）调用，避免生产误用进程内单例配额。
+    绝不打印任何密钥明文。
+    """
+    if settings is not None:
+        env = str(getattr(settings, "app_env", "") or "").strip().lower()
+        production = env in ("production", "prod")
+        enabled = bool(getattr(settings, "llm_cost_ledger_enabled", False))
+        backend = str(getattr(settings, "llm_quota_backend", "") or "").strip().lower()
+    else:
+        production = is_production_env()
+        enabled = is_cost_ledger_enabled()
+        backend = _resolve_quota_backend()
+
+    if production and enabled and backend != "redis":
+        raise LLMQuotaBackendError(
+            "生产环境 LLM_QUOTA_BACKEND 必须为 redis（当前="
+            f"{backend or '未配置'}）；禁止进程内配额，fail-closed"
+        )
+    return backend
+
+
 def build_cost_ledger(
     session: Session, *, quota_store: QuotaStore | None = None, autocommit: bool = True
 ) -> CostLedger | None:
-    """按配置构建 CostLedger；``LLM_COST_LEDGER_ENABLED`` 未开启时返回 None。"""
+    """按配置构建 CostLedger；``LLM_COST_LEDGER_ENABLED`` 未开启时返回 None。
+
+    SEC-M-03 fail-closed（生产）：
+    - ``LLM_QUOTA_BACKEND`` 非 redis → 抛 ``LLMQuotaBackendError``（禁止进程内单例配额）；
+    - 配置 redis 但客户端不可用/连接失败 → 抛 ``LLMQuotaBackendError``（不静默降级）。
+    非生产保持原行为（memory 允许，redis 不可用则向上抛）。真实 Redis 真跑 = NOT VERIFIED。
+    """
     if not is_cost_ledger_enabled():
         return None
+    production = is_production_env()
     if quota_store is None:
-        backend = str(_cfg("llm_quota_backend", "") or "").strip().lower()
-        if not backend:
-            backend = str(_cfg("rate_limit_backend", "memory") or "memory").strip().lower()
+        backend = _resolve_quota_backend()
+        if production and backend != "redis":
+            raise LLMQuotaBackendError(
+                "生产环境 LLM_QUOTA_BACKEND 必须为 redis（当前="
+                f"{backend or '未配置'}）；禁止进程内配额，fail-closed"
+            )
         if backend == "redis":
             from app.redis_client import get_redis
 
-            quota_store = RedisQuotaStore(get_redis())
+            try:
+                client = get_redis()
+            except Exception as exc:  # noqa: BLE001 - 生产 fail-closed，不泄露细节
+                raise LLMQuotaBackendError(
+                    f"LLM 配额 Redis 不可用（{type(exc).__name__}）；fail-closed"
+                ) from exc
+            quota_store = RedisQuotaStore(client)
         else:
             quota_store = InMemoryQuotaStore()
     return CostLedger(
@@ -858,6 +928,7 @@ __all__ = [
     "MICRO_PER_USD",
     "DEFAULT_ALERT_THRESHOLDS",
     "LLMUsageLedgerEntry",
+    "LLMQuotaBackendError",
     "QuotaReservation",
     "QuotaStatus",
     "QuotaStore",
@@ -870,5 +941,7 @@ __all__ = [
     "to_micro",
     "from_micro",
     "is_cost_ledger_enabled",
+    "is_production_env",
+    "validate_quota_backend",
     "build_cost_ledger",
 ]

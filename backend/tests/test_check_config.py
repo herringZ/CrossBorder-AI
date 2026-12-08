@@ -45,6 +45,8 @@ def build_settings(**over) -> Settings:
         auth_rate_limit_backend="memory",
         sync_lock_backend="memory",
         token_revocation_backend="memory",
+        llm_quota_backend="memory",
+        llm_cost_ledger_enabled=False,
         llm_enabled=False,
         llm_allow_mock_in_production=False,
         llm_provider_type="mock",
@@ -66,6 +68,7 @@ def prod_settings(**over) -> Settings:
         auth_rate_limit_backend="redis",
         sync_lock_backend="redis",
         token_revocation_backend="redis",
+        llm_quota_backend="redis",
         shopee_client_mode="live",
         shopee_partner_id="1234567",
         shopee_partner_key="partner-key-value",
@@ -161,6 +164,75 @@ def test_prod_memory_sync_lock_fails():
 def test_prod_memory_token_revocation_fails():
     checks = cc.run_config_checks(prod_settings(token_revocation_backend="memory"), environ={})
     assert fails(checks, "backend:TOKEN_REVOCATION_BACKEND")
+
+
+# --------------------------------------------------------------------------- #
+# SEC-M-03：LLM 配额后端（生产强制 redis）——键名修正为 LLM_QUOTA_BACKEND
+# --------------------------------------------------------------------------- #
+def test_prod_llm_quota_backend_memory_fails():
+    checks = cc.run_config_checks(prod_settings(llm_quota_backend="memory"), environ={})
+    assert fails(checks, "backend:LLM_QUOTA_BACKEND")
+
+
+def test_prod_llm_quota_backend_redis_passes():
+    checks = cc.run_config_checks(prod_settings(llm_quota_backend="redis"), environ={})
+    check = next(c for c in checks if c.name == "backend:LLM_QUOTA_BACKEND")
+    assert check.status == cc.PASS
+
+
+def test_no_legacy_usage_ledger_key_emitted():
+    """回归：旧键名 USAGE_LEDGER_BACKEND 不应再出现在检查结果中（SEC-M-03 修正）。"""
+    checks = cc.run_config_checks(prod_settings(), environ={})
+    names = {c.name for c in checks}
+    assert "backend:USAGE_LEDGER_BACKEND" not in names
+    assert "backend:LLM_QUOTA_BACKEND" in names
+
+
+def test_dev_llm_quota_backend_memory_warns_not_fails():
+    checks = cc.run_config_checks(build_settings(llm_quota_backend="memory"), environ={})
+    assert [c for c in checks if c.name == "backend:LLM_QUOTA_BACKEND" and c.status == cc.FAIL] == []
+    assert any(
+        c.name == "backend:LLM_QUOTA_BACKEND" and c.status == cc.WARN for c in checks
+    )
+
+
+# --------------------------------------------------------------------------- #
+# SEC-M-04：MySQL 弱/默认口令（生产 FAIL）
+# --------------------------------------------------------------------------- #
+def test_prod_weak_default_mysql_password_in_database_url_fails():
+    checks = cc.run_config_checks(
+        prod_settings(
+            database_url="mysql+pymysql://crossborder:crossborder@mysql:3306/db?charset=utf8mb4"
+        ),
+        environ={},
+    )
+    assert fails(checks, "db:mysql_password")
+
+
+def test_prod_weak_mysql_env_password_fails():
+    checks = cc.run_config_checks(
+        prod_settings(), environ={"MYSQL_PASSWORD": "rootpass"}
+    )
+    assert fails(checks, "db:mysql_password")
+
+
+def test_prod_weak_mysql_root_password_fails():
+    checks = cc.run_config_checks(
+        prod_settings(), environ={"MYSQL_ROOT_PASSWORD": "change-me-root"}
+    )
+    assert fails(checks, "db:mysql_password")
+
+
+def test_prod_strong_mysql_password_passes():
+    checks = cc.run_config_checks(
+        prod_settings(
+            database_url="mysql+pymysql://app:S7r0ngEntr0pyPassw0rd@mysql:3306/db?charset=utf8mb4"
+        ),
+        environ={"MYSQL_PASSWORD": "S7r0ngEntr0pyPassw0rd", "MYSQL_ROOT_PASSWORD": "R00tS7r0ngEntr0py"},
+    )
+    check = next(c for c in checks if c.name == "db:mysql_password")
+    assert check.status == cc.PASS
+
 
 
 def test_prod_placeholder_jwt_fails():

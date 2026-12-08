@@ -32,10 +32,12 @@ x-backend-build: &backend-build
 # 后端/worker/beat/migrate 共享环境
 x-backend-env: &backend-env
   APP_ENV: ${APP_ENV:-development}
-  DATABASE_URL: mysql+pymysql://${MYSQL_USER:-crossborder}:${MYSQL_PASSWORD:-crossborder}@mysql:3306/${MYSQL_DATABASE:-crossborder}?charset=utf8mb4
+  DATABASE_URL: mysql+pymysql://${MYSQL_USER:-crossborder}:${MYSQL_PASSWORD:?MYSQL_PASSWORD is required; set it in .env}@mysql:3306/${MYSQL_DATABASE:-crossborder}?charset=utf8mb4
   REDIS_URL: redis://redis:6379/0
   CELERY_BROKER_URL: redis://redis:6379/0
   CELERY_RESULT_BACKEND: redis://redis:6379/1
+  # 反代信任：uvicorn 以 --proxy-headers 信任下列来源的 X-Forwarded-*（默认 * 仅限私网 edge）。
+  FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
   # 必需安全密钥：缺失时编排层直接失败（fail-closed 前置到编排层）
   CREDENTIAL_ENCRYPTION_KEY: "${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY is required; set it in .env}"
   LICENSE_CODE_PEPPER: "${LICENSE_CODE_PEPPER:?LICENSE_CODE_PEPPER is required; set it in .env}"
@@ -66,10 +68,10 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required; set it in .env}"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-crossborder}
       MYSQL_USER: ${MYSQL_USER:-crossborder}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-crossborder}
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD is required; set it in .env}"
     ports:
       # 仅绑定回环，避免暴露到 edge 网络/公网
       - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
@@ -78,7 +80,7 @@ services:
     networks:
       - cb_data
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rootpass}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -160,7 +162,7 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${FORWARDED_ALLOW_IPS:-*}"]
     networks:
       - cb_edge
       - cb_data

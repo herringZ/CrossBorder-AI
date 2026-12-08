@@ -8,7 +8,8 @@
   * 必需密钥齐全且非占位/弱值（JWT 长度与熵、加密密钥非默认）；
   * 禁 Mock LLM Provider（含 ``LLM_ALLOW_MOCK_IN_PRODUCTION`` 必须为 false）；
   * 禁 Mock Shopee 客户端（生产解析为 live，且 Live 凭证齐全）；
-  * 禁进程内限流 / 锁 / 令牌吊销（必须为 redis 后端）；
+  * 禁进程内限流 / 锁 / 令牌吊销 / **LLM 配额**（必须为 redis 后端，键名 ``LLM_QUOTA_BACKEND``）；
+  * **MySQL 口令不得为弱/默认值**（DATABASE_URL / MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD，SEC-M-04）；
   * CORS 白名单（禁 ``*``，逐项校验 origin 形状）；
   * ``DEBUG`` 必须关闭、``SECURITY_CONFIG_STRICT`` 必须开启；
   * ``PASSWORD_RESET_RETURN_TOKEN`` 必须关闭。
@@ -67,6 +68,24 @@ _WEAK_EXACT = {
     "placeholder",
 }
 _WEAK_HINTS = ("change-me", "changeme", "placeholder", "example", "your-", "default-")
+
+# SEC-M-04：MySQL 口令已知弱/默认值（小写匹配）。生产禁止用于 DATABASE_URL / MYSQL_PASSWORD /
+# MYSQL_ROOT_PASSWORD（compose 亦以 ${VAR:?} 强制必填）。
+_MYSQL_WEAK = {
+    "crossborder",
+    "rootpass",
+    "root",
+    "password",
+    "pass",
+    "mysql",
+    "123456",
+    "changeme",
+    "change-me-root",
+    "change-me-app",
+    "example",
+    "test",
+    "dev",
+}
 
 # 密钥字段 -> 环境变量名（仅用于提示，绝不含值）。
 _SECRET_FIELDS = {
@@ -183,6 +202,43 @@ def _check_urls(settings: Settings, prod: bool) -> list[Check]:
     return checks
 
 
+def _check_mysql_credentials(
+    settings: Settings, environ: Mapping[str, str], prod: bool
+) -> list[Check]:
+    """SEC-M-04：生产拒绝弱/默认 MySQL 口令（DATABASE_URL / MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD）。
+
+    仅静态检查（不连接数据库）；不打印任何口令明文，只列出「命中的字段名」。
+    compose 已用 ``${MYSQL_PASSWORD:?}`` 强制必填，本检查负责拒绝弱默认值。
+    """
+    from urllib.parse import urlparse
+
+    severity = FAIL if prod else WARN
+    weak_sources: list[str] = []
+
+    # 1) DATABASE_URL 内嵌口令（应用运行总会拿到 DATABASE_URL）
+    db = str(settings.database_url or "")
+    db_pwd: str | None = None
+    try:
+        db_pwd = urlparse(db).password
+    except Exception:  # noqa: BLE001 - 解析失败交由 _check_urls 负责
+        db_pwd = None
+    if db_pwd and (_is_placeholder(db_pwd) or db_pwd.strip().lower() in _MYSQL_WEAK):
+        weak_sources.append("DATABASE_URL")
+
+    # 2) 显式注入的 MYSQL_PASSWORD / MYSQL_ROOT_PASSWORD（部署环境变量文件）
+    for env_name in ("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"):
+        value = str(environ.get(env_name) or "").strip()
+        if value and (_is_placeholder(value) or value.lower() in _MYSQL_WEAK):
+            weak_sources.append(env_name)
+
+    if weak_sources:
+        return [Check(
+            "db:mysql_password", severity,
+            f"检测到弱/默认 MySQL 口令来源：{', '.join(weak_sources)}（生产必须强口令，禁 rootpass/crossborder/change-me 等）",
+        )]
+    return [Check("db:mysql_password", PASS, "未检测到弱默认 MySQL 口令")]
+
+
 def _check_distributed_backends(settings: Settings, prod: bool, strict_env: bool) -> list[Check]:
     """禁进程内限流/锁/吊销：生产必须 redis。"""
     checks: list[Check] = []
@@ -202,20 +258,9 @@ def _check_distributed_backends(settings: Settings, prod: bool, strict_env: bool
     _backend_check("sync_lock_backend", "SYNC_LOCK_BACKEND", ("redis",))
     _backend_check("token_revocation_backend", "TOKEN_REVOCATION_BACKEND", ("redis",))
 
-    # 成本台账后端（由 TASK-03 提供）。若配置项存在则强制非内存；否则给出待办提醒。
-    ledger_backend = getattr(settings, "usage_ledger_backend", None)
-    if ledger_backend is None:
-        checks.append(Check(
-            "backend:USAGE_LEDGER_BACKEND", WARN if prod else PASS,
-            "未配置成本台账后端（TASK-03 Redis+MySQL 台账接入后应设为 redis_mysql，生产禁进程内单例）",
-        ))
-    else:
-        raw = str(ledger_backend).strip().lower()
-        if raw in ("memory", "inmemory", "in_memory", ""):
-            checks.append(Check("backend:USAGE_LEDGER_BACKEND", severity,
-                                f"={raw}（生产禁用进程内台账）"))
-        else:
-            checks.append(Check("backend:USAGE_LEDGER_BACKEND", PASS, f"={raw}"))
+    # LLM 成本配额后端（SEC-M-03，键名修正：USAGE_LEDGER_BACKEND -> LLM_QUOTA_BACKEND）。
+    # 生产强制 redis（原子配额），禁进程内单例；非生产允许 memory（WARN 提示）。
+    _backend_check("llm_quota_backend", "LLM_QUOTA_BACKEND", ("redis",))
     return checks
 
 
@@ -372,6 +417,7 @@ def run_config_checks(
     checks.extend(_check_required_secrets(settings, strict))
     checks.extend(_check_secret_strength(settings, strict_env, prod))
     checks.extend(_check_urls(settings, prod))
+    checks.extend(_check_mysql_credentials(settings, environ, prod))
     checks.extend(_check_distributed_backends(settings, prod, strict_env))
     checks.extend(_check_llm(settings, prod, strict_env))
     checks.extend(_check_shopee(settings, prod, strict_env))

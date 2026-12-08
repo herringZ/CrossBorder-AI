@@ -19,6 +19,7 @@ services:
       AUTH_RATE_LIMIT_BACKEND: redis
       SYNC_LOCK_BACKEND: redis
       TOKEN_REVOCATION_BACKEND: redis
+      LLM_QUOTA_BACKEND: redis
       SECURITY_CONFIG_STRICT: "true"
     logging:
       driver: json-file
@@ -32,6 +33,7 @@ services:
       AUTH_RATE_LIMIT_BACKEND: redis
       SYNC_LOCK_BACKEND: redis
       TOKEN_REVOCATION_BACKEND: redis
+      LLM_QUOTA_BACKEND: redis
       SECURITY_CONFIG_STRICT: "true"
       LLM_ALLOW_MOCK_IN_PRODUCTION: "false"
     logging:
@@ -46,6 +48,7 @@ services:
       AUTH_RATE_LIMIT_BACKEND: redis
       SYNC_LOCK_BACKEND: redis
       TOKEN_REVOCATION_BACKEND: redis
+      LLM_QUOTA_BACKEND: redis
       SECURITY_CONFIG_STRICT: "true"
       LLM_ALLOW_MOCK_IN_PRODUCTION: "false"
     logging:
@@ -60,6 +63,7 @@ services:
       AUTH_RATE_LIMIT_BACKEND: redis
       SYNC_LOCK_BACKEND: redis
       TOKEN_REVOCATION_BACKEND: redis
+      LLM_QUOTA_BACKEND: redis
       SECURITY_CONFIG_STRICT: "true"
       LLM_ALLOW_MOCK_IN_PRODUCTION: "false"
     logging:
