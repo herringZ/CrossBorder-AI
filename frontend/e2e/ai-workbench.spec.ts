@@ -40,8 +40,14 @@ test('AI 工作台核心流程（首页 / 对话 / 建议 / 报告 / 分析）',
   await expect(page.getByText('结果数据（data，来自后端只读工具）')).toBeVisible();
 
   // AI 不可用（降级）演示：含意图关键词 + 「不可用」触发后端确定性摘要兜底。
+  // 修复 P2.12 断言漂移（保留断言，不删除）：上一轮发送尚未结束时，AntD Button(loading={sending})
+  // 会吞掉 onClick，第二次「发送」会被静默丢弃 → 消息根本没发出、降级提示不出现（历史失败根因）。
+  // 先等发送按钮退出 loading（即上一轮 send 的 setLastResult→getAgentSession→listAgentExecutions→reload
+  // 全链路完成），再填入并发送，确保第二次发送真正触发。
+  const sendButton = page.getByRole('button', { name: /发送/ });
+  await expect(sendButton).not.toHaveClass(/ant-btn-loading/, { timeout: 20_000 });
   await page.getByPlaceholder(/用自然语言提问/).fill('商品 不可用');
-  await page.getByRole('button', { name: /发送/ }).click();
+  await sendButton.click();
   await expect(page.getByText('AI 不可用（已降级）')).toBeVisible();
 
   // ---- 运营建议 ----
