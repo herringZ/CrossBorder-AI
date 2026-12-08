@@ -1,0 +1,76 @@
+# =============================================================================
+# P2.11-06 生产覆盖（production overlay）
+# -----------------------------------------------------------------------------
+# 用法（在仓库根目录）：
+#   docker compose --env-file scripts/deploy/env.production.example \
+#     -f docker-compose.yml -f scripts/deploy/docker-compose.prod.yml up -d --build
+#
+# 作用（生产配置隔离）：
+#   - 强制 APP_ENV=production（触发后端启动期 fail-closed 安全校验）
+#   - 强制分布式后端为 redis（禁进程内限流/锁/令牌吊销）
+#   - 关 LLM mock、严日志轮转
+# 说明：机密仍由 --env-file 注入；本文件不含任何真实 Secret。
+#   MySQL/Redis 端口在基础编排中已仅绑定 127.0.0.1（私网）；生产可进一步移除宿主端口。
+# =============================================================================
+services:
+  migrate:
+    environment:
+      APP_ENV: production
+      AUTH_RATE_LIMIT_BACKEND: redis
+      SYNC_LOCK_BACKEND: redis
+      TOKEN_REVOCATION_BACKEND: redis
+      SECURITY_CONFIG_STRICT: "true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  backend:
+    environment:
+      APP_ENV: production
+      AUTH_RATE_LIMIT_BACKEND: redis
+      SYNC_LOCK_BACKEND: redis
+      TOKEN_REVOCATION_BACKEND: redis
+      SECURITY_CONFIG_STRICT: "true"
+      LLM_ALLOW_MOCK_IN_PRODUCTION: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  worker:
+    environment:
+      APP_ENV: production
+      AUTH_RATE_LIMIT_BACKEND: redis
+      SYNC_LOCK_BACKEND: redis
+      TOKEN_REVOCATION_BACKEND: redis
+      SECURITY_CONFIG_STRICT: "true"
+      LLM_ALLOW_MOCK_IN_PRODUCTION: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  beat:
+    environment:
+      APP_ENV: production
+      AUTH_RATE_LIMIT_BACKEND: redis
+      SYNC_LOCK_BACKEND: redis
+      TOKEN_REVOCATION_BACKEND: redis
+      SECURITY_CONFIG_STRICT: "true"
+      LLM_ALLOW_MOCK_IN_PRODUCTION: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  nginx:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
