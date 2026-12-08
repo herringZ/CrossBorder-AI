@@ -74,10 +74,16 @@ def test_biz_client_methods_all_readonly() -> None:
     stats_client_methods = {
         "stats_overview", "stats_products", "stats_orders", "stats_low_stock", "stats_sync",
     }
+    # P2.10-09：AI 分析/建议/报告（只读；generate_operation_report 仅写报告记录不改业务数据）
+    ai_client_methods = {
+        "analytics_store", "analytics",
+        "list_operation_suggestions", "list_operation_reports", "generate_operation_report",
+    }
     allowed = (
         {"__init__", "_get", "_post", "_error_from_response"}
         | BIZ_TOOL_NAMES
         | stats_client_methods
+        | ai_client_methods
     )
     unexpected = [m for m in method_names if m not in allowed]
     assert not unexpected, f"BizApiClient 出现非只读方法: {unexpected}"

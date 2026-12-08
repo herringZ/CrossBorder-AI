@@ -1,0 +1,15 @@
+{
+  "name": "@local/dsh-crossborder-ai-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Config-only bundle: mounts @deepseek-ai/dsh-mcp-client for the CrossBorder AI remote MCP server, exposing the P2.10-09 AI analysis / operation tools for DSH natural-language analysis.",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["cordis.patch.yml", "locale/*.json", "docs", "icon.svg"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}

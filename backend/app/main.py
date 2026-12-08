@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from app.api.agent import router as agent_router
 from app.api.ai_provider import router as ai_provider_router
+from app.api.analytics import router as analytics_router
 from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.authz import router as authz_router
@@ -74,6 +75,7 @@ app.include_router(approvals_router)
 app.include_router(oauth_router)
 app.include_router(sync_router)
 app.include_router(stats_router)
+app.include_router(analytics_router)
 app.include_router(pii_router)
 app.include_router(ai_provider_router)
 app.include_router(agent_router)

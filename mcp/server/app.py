@@ -34,11 +34,12 @@ from datetime import datetime, timezone
 
 from mcp.server.mcpserver import MCPServer
 
+from .ai_tools import register_ai_tools
 from .auth import McpAuthASGI
 from .biz_tools import register_biz_tools
 
 SERVICE_NAME = "crossborder-ai-mcp"
-SERVER_VERSION = "0.5.0"
+SERVER_VERSION = "0.6.0"
 PROTOCOL = "mcp-streamable-http"
 STARTED_AT = time.time()
 
@@ -63,7 +64,13 @@ mcp = MCPServer(
         "is a CONTROLLED read-only sync trigger limited to products/orders/inventory (the platform is "
         "never written to) that by default returns the task_id immediately without waiting. No "
         "org/user_id parameter is accepted or exposed. Invalid/revoked device credentials are "
-        "rejected (fail-closed). All business tools are read-only."
+        "rejected (fail-closed). All business tools are read-only. AI analysis / operation tools "
+        "(analyze_store_performance, analyze_product_performance, analyze_order_performance, "
+        "analyze_inventory_risk, get_operation_suggestions, generate_operation_report, "
+        "list_operation_reports) reuse the backend read-only stats/analytics/operation APIs — "
+        "metrics are computed by the backend, the LLM only explains/advises (never fabricates); "
+        "results carry data_source/as_of/is_mock. No org/user_id parameter; read-only (no business "
+        "writes; generate_operation_report only records a report)."
     ),
 )
 
@@ -105,6 +112,11 @@ async def system_ping(detail: bool = False) -> dict:
 # business REST API via server.biz_client — no direct DB access, no business
 # logic duplicated in MCP.
 register_biz_tools(mcp)
+
+# Register the AI analysis / operation tools (P2.10-09). They reuse the backend
+# read-only stats/analytics/operation REST APIs (metrics computed by the backend;
+# LLM only explains). Read-only; no org parameter; no sensitive fields/PII.
+register_ai_tools(mcp)
 
 
 def build_app():

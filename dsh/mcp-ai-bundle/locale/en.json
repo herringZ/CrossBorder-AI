@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "CrossBorder AI operations MCP (DSH AI tools)",
+    "description": "Mounts the CrossBorder AI remote MCP server (P2.10-09) with a per-device credential for user-level identity, exposing READ-ONLY AI analysis / operation tools to the DSH agent: analyze_store_performance / analyze_product_performance / analyze_order_performance / analyze_inventory_risk / get_operation_suggestions / generate_operation_report / list_operation_reports (plus system_ping / read-only business / statistics / sync tools). Metrics are computed by the backend stats/analytics API; the LLM only explains (never fabricates). Results carry data_source/as_of/is_mock; tools accept no org parameter; read-only.",
+    "detail": "docs/DETAIL.md"
+  }
+}

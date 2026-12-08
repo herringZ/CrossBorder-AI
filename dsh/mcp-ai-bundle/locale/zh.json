@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "CrossBorder AI 运营分析 MCP（DSH AI 工具）",
+    "description": "挂载 CrossBorder AI 远程 MCP server（P2.10-09），以设备凭证为用户级身份，向 DSH Agent 暴露只读 AI 分析/运营工具：analyze_store_performance / analyze_product_performance / analyze_order_performance / analyze_inventory_risk / get_operation_suggestions / generate_operation_report / list_operation_reports（另含 system_ping / 只读业务 / 统计 / 同步工具）。指标由后端 stats/analytics 计算，LLM 只解释不编造；结果带 data_source/as_of/is_mock；工具无 org 参数；只读。",
+    "detail": "docs/DETAIL.md"
+  }
+}

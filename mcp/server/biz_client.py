@@ -443,5 +443,77 @@ class BizApiClient:
         }
         return await self._post("/api/v1/sync/jobs", body, request_id=request_id)
 
+    # ------------------------------------------------------------------
+    # P2.10-09 分析 API（只读 GET /api/v1/analytics/*；Web 与 MCP 共用分析 Service 层）
+    #   指标全部由后端 stats API 计算；MCP 只透传，不重算、不直连 DB。
+    # ------------------------------------------------------------------
+    async def analytics_store(
+        self, *, store_id: int | None = None, request_id: str | None = None
+    ) -> Any:
+        """店铺/组织经营表现快照（overview 聚合 + 数据新鲜度）。org 由后端按用户 JWT 解析。"""
+        return await self._get(
+            "/api/v1/analytics/store", {"store_id": store_id}, request_id=request_id
+        )
+
+    async def analytics(self, analysis_type: str, *, store_id: int | None = None,
+                        request_id: str | None = None) -> Any:
+        """商品/订单/库存 AI 分析（product|order|inventory）。金额按币种隔离。（只读）"""
+        if analysis_type not in ("product", "order", "inventory"):
+            raise BizApiError(
+                "invalid_analysis_type",
+                f"不支持的分析类型：{analysis_type!r}（允许 product/order/inventory）",
+                http_status=None,
+            )
+        return await self._get(
+            f"/api/v1/analytics/{analysis_type}", {"store_id": store_id}, request_id=request_id
+        )
+
+    # ------------------------------------------------------------------
+    # P2.10-07/08 运营建议 / 报告（只读查询 + 人工触发生成；仅写建议/报告记录，无业务数据写）
+    # ------------------------------------------------------------------
+    async def list_operation_suggestions(
+        self,
+        *,
+        status: str | None = None,
+        store_id: int | None = None,
+        priority: str | None = None,
+        limit: int = 100,
+        request_id: str | None = None,
+    ) -> Any:
+        """运营建议/待办列表（只读；按状态/店铺/优先级筛选）。"""
+        params = {"status": status, "store_id": store_id, "priority": priority, "limit": limit}
+        return await self._get("/api/v1/operation-suggestions", params, request_id=request_id)
+
+    async def list_operation_reports(
+        self,
+        *,
+        report_type: str | None = None,
+        store_id: int | None = None,
+        limit: int = 50,
+        request_id: str | None = None,
+    ) -> Any:
+        """日报/周报历史（只读；按类型/店铺筛选）。"""
+        params = {"report_type": report_type, "store_id": store_id, "limit": limit}
+        return await self._get("/api/v1/operation-reports", params, request_id=request_id)
+
+    async def generate_operation_report(
+        self,
+        report_type: str,
+        *,
+        store_id: int | None = None,
+        force: bool = False,
+        request_id: str | None = None,
+    ) -> Any:
+        """人工触发生成日报/周报（daily|weekly）。仅写「报告记录」，不改任何业务数据；
+        报告内容全部来自后端只读 stats/analytics；无成功同步 -> STALE（不伪造）。"""
+        body = {
+            "report_type": str(report_type).lower(),
+            "store_id": int(store_id) if store_id is not None else None,
+            "force": bool(force),
+        }
+        return await self._post(
+            "/api/v1/operation-reports/generate", body, request_id=request_id
+        )
+
 
 __all__ = ["BizApiClient", "BizApiError", "MAX_PAGE_SIZE", "DEFAULT_PAGE_SIZE"]

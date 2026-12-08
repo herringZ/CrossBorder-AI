@@ -1,0 +1,39 @@
+# CrossBorder AI Remote MCP server — P2.10-09 AI analysis / operation tools (DSH natural-language analysis).
+# Config-only bundle patch: inserts the shipped MCP client plugin row.
+# Tools are exposed to the DSH agent as  mcp__<serverName>__<tool>  (here: mcp__ai__<tool>).
+#
+# What this unlocks (DSH 自然语言分析接入):
+#   A DSH agent (the LLM) can answer natural-language operations questions by calling these
+#   READ-ONLY tools and then interpreting the returned backend data:
+#     mcp__ai__analyze_store_performance   店铺/组织经营表现（后端 stats 聚合）
+#     mcp__ai__analyze_product_performance 商品表现分析（后端 stats + 规则结论 + LLM 解释）
+#     mcp__ai__analyze_order_performance   订单表现分析（金额按币种隔离，绝不跨币种相加）
+#     mcp__ai__analyze_inventory_risk       库存风险分析（低库存阈值）
+#     mcp__ai__get_operation_suggestions    运营建议/待办（只读）
+#     mcp__ai__generate_operation_report    生成日报/周报（仅写报告记录，不改业务数据）
+#     mcp__ai__list_operation_reports       日报/周报历史（只读）
+#   Plus the base read-only business/statistics/sync tools (system_ping, list_stores, ..., get_store_overview, ...).
+#
+# Data & safety contract:
+#   * 指标由后端 (stats/analytics API) 计算；LLM 只理解/解释/建议，绝不编造指标。
+#   * 每个结果携带 data_source / as_of（统计时间）/ is_mock；真实平台/真实模型缺则 NOT VERIFIED。
+#   * 工具无 org/user_id 参数；org 由后端 SEC-1 依用户身份实时解析；跨租户 store -> 403；多组织未选 -> org_required。
+#   * 只读：无业务写工具（generate_operation_report 仅记录报告，不写业务表）；不进入 Phase 3。
+#   * 不返回设备凭证 / 用户 JWT / secret / 买家明文 PII。
+#
+# Identity model (P2.7-001): the client authenticates to the MCP server with a *device credential*
+# (obtained via the one-time pairing flow, see dsh/pair-device.ps1). The MCP server exchanges it for a
+# short-lived user JWT server-side and calls the backend as that user; the organization is resolved
+# server-side (no org/user_id parameter is ever accepted from the agent). The credential is referenced
+# at runtime from the environment, never stored in this file.
+- insert:
+    - id: dsh-crossborder-ai-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: ai
+        transport: streamable-http
+        url: http://127.0.0.1:8000/mcp
+        # Device credential (per-device secret from pairing). Referenced at runtime, never stored here.
+        headers:
+          Authorization: !!js '`Bearer ${process.env.CROSSBORDER_DEVICE_CREDENTIAL}`'
+        failOnStartupError: true

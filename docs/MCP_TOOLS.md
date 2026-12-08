@@ -13,7 +13,7 @@
 | 项 | 值 |
 |---|---|
 | 服务名 `serverInfo.name` | `crossborder-ai-mcp` |
-| 版本 `serverInfo.version` | `0.5.0`（P2.9-08 业务统计工具 + 受控只读同步不等待；P2.8-06 同步查询/受控触发 + P2.7-001 用户级身份） |
+| 版本 `serverInfo.version` | `0.6.0`（**P2.10-09 AI 分析/运营工具 7 个**；P2.9-08 业务统计 + 受控只读同步；P2.8-06 同步查询/受控触发；P2.7-001 用户级身份） |
 | 传输 | MCP Streamable HTTP（`POST/GET/DELETE /mcp`，`json_response=true`） |
 | 默认监听 | `http://127.0.0.1:8000/mcp`（可用 `MCP_HOST`/`MCP_PORT` 覆盖） |
 | 健康检查 | `GET /health`（免认证，仅存活探测，不暴露工具/身份） |
@@ -40,10 +40,17 @@
 | `list_sync_tasks` | 当前用户组织的同步任务列表（P2.8-06；只读） | ✅ |
 | `get_sync_task` | 单个同步任务详情（进度/结果/错误/时间；P2.8-06；只读） | ✅ |
 | `trigger_sync` | 受控**只读**同步触发（仅 products/orders/inventory；平台侧只读；P2.8-06） | ✅（只读同步） |
+| `analyze_store_performance` | 店铺/组织经营表现快照（后端 stats 聚合；data_source/as_of/is_mock；P2.10-09） | ✅ |
+| `analyze_product_performance` | 商品表现 AI 分析（metrics + findings + ai_insight；P2.10-09） | ✅ |
+| `analyze_order_performance` | 订单表现 AI 分析（金额**按币种隔离**；P2.10-09） | ✅ |
+| `analyze_inventory_risk` | 库存风险 AI 分析（低库存阈值；P2.10-09） | ✅ |
+| `get_operation_suggestions` | 运营建议/待办列表（只读；P2.10-09） | ✅ |
+| `generate_operation_report` | 生成日报/周报（**仅写报告记录**，不改业务数据；P2.10-09） | ✅（不改业务数据） |
+| `list_operation_reports` | 日报/周报历史（只读；P2.10-09） | ✅ |
 
 > 6 个只读业务工具的完整规范（用途/参数 Schema/边界/身份认证/组织隔离/店铺权限/统一错误/
 > 结构化返回/请求追踪/超时/DSH 演示）见 **§12（P2.6-006）**；3 个同步工具（查询 + 受控只读触发）见 **§16（P2.8-06）**；
-> 4 个业务统计工具（总览/商品/订单/低库存）见 **§17（P2.9-08）**。
+> 4 个业务统计工具（总览/商品/订单/低库存）见 **§17（P2.9-08）**；**7 个 AI 分析/运营工具见 §18（P2.10-09）**。
 > 本节起为 `system_ping` 历史说明。
 
 ### 2.1 `system_ping`
@@ -474,7 +481,7 @@ curl http://127.0.0.1:8000/health
 **(c) 安装 bundle 并做工具调用验证**
 1. Plugins → Add plugin → 选择 `E:\Project\crossborder-ai\dsh\mcp-bundle-example`
    （或 `plugin_manager` → `install_bundle` → `target = ...\dsh\mcp-bundle-example`）；
-2. 新会话应出现 `mcp__demo__*` 工具（当前共 **14 个**：system_ping + 6 只读业务 + 4 业务统计 `get_store_overview`/`get_product_statistics`/`get_order_statistics`/`list_low_stock_items` + 3 同步 `list_sync_tasks`/`get_sync_task`/`trigger_sync`；见 §16/§17）；
+2. 新会话应出现 `mcp__demo__*` 工具（当前共 **21 个**：system_ping + 6 只读业务 + 4 业务统计 `get_store_overview`/`get_product_statistics`/`get_order_statistics`/`list_low_stock_items` + 3 同步 `list_sync_tasks`/`get_sync_task`/`trigger_sync` + **7 AI 工具 `analyze_store_performance`/`analyze_product_performance`/`analyze_order_performance`/`analyze_inventory_risk`/`get_operation_suggestions`/`generate_operation_report`/`list_operation_reports`**；见 §16/§17/§18）；
 3. 调用 `mcp__demo__system_ping` → `status=ok`、`version=0.2.0`；调用失败见 (d)。
 
 **(d) 认证失败处理**
@@ -733,6 +740,61 @@ pwsh -File mcp\verify_biz_live.ps1               # P2.6-006 设备凭证业务�
 > A 访问 B 的 store 201 统计 → **403 forbidden**，B 访问 A 的 store 101 → **403 forbidden**（双向 org 隔离）；
 > `get_order_statistics` 返回 `currency_isolation=true` 且 `amount_by_currency` 为按币种列表（不跨币种求和）。
 > **真实 Shopee / MySQL8 / Redis = NOT VERIFIED。**
+
+---
+
+## 18. P2.10-09 MCP / DSH AI 工具（分析 / 运营建议 / 报告）
+
+> 状态：**已实现并经契约测试（Fake）+ 真实后端（真实路由/Service + SQLite + MockShopeeClient）+ 真实 MCP 集成验证**；
+> `verify_ai_tools.py` **25/25**、`verify_ai_live.py` **18/18**；后端全量 **502 passed / 3 skipped** 无回归。
+> **真实 Shopee / MySQL8 / Redis / Celery / 真实 LLM = NOT VERIFIED**（Mock 平台 + 本地镜像 + MockProvider）。
+> 服务实现：`mcp/server/ai_tools.py`（7 工具 + 注册）、`mcp/server/biz_client.py`（`analytics*` / `operation-*` 薄客户端）。
+> 完整说明见 **`docs/P2.10_MCP_DSH.md`**；DSH 接入 bundle：`dsh/mcp-ai-bundle/`。
+
+### 18.1 工具
+
+| 工具 | 用途 | 后端（只读） | 必填 | 可选（边界） |
+|---|---|---|---|---|
+| `analyze_store_performance` | 店铺/组织经营表现快照（商品/SKU/订单/库存/同步聚合） | `GET /api/v1/analytics/store` | — | `store_id`(≥1) |
+| `analyze_product_performance` | 商品表现 AI 分析（metrics + findings + ai_insight） | `GET /api/v1/analytics/product` | — | `store_id`(≥1) |
+| `analyze_order_performance` | 订单表现 AI 分析（金额**按币种隔离**） | `GET /api/v1/analytics/order` | — | `store_id`(≥1) |
+| `analyze_inventory_risk` | 库存风险 AI 分析（低库存阈值） | `GET /api/v1/analytics/inventory` | — | `store_id`(≥1) |
+| `get_operation_suggestions` | 运营建议/待办列表（只读） | `GET /api/v1/operation-suggestions` | — | `store_id`(≥1)、`status`、`priority`、`limit`(1..200) |
+| `generate_operation_report` | 生成日报/周报（**仅写报告记录**，不改业务数据） | `POST /api/v1/operation-reports/generate` | `report_type`(daily/weekly) | `store_id`(≥1)、`force` |
+| `list_operation_reports` | 日报/周报历史（只读） | `GET /api/v1/operation-reports` | — | `store_id`(≥1)、`report_type`、`limit`(1..200) |
+
+### 18.2 关键口径
+
+- **数据计算由后端**：所有指标（含金额、低库存计数）由后端 `stats/analytics` API 计算；MCP 只透传，不重算、不直连 DB。
+- **LLM 只解释/建议**：`ai_insight` 由后端分析层对指标生成（与 `metrics` 结构隔离），叙述中无法对账的数字标 `verified=false`。
+- **返回 data_source / 统计时间 / is_mock**：每个结果带 `data_source`（`stats_api`/`operation_*`）、`as_of`（统计生成时间）、
+  `data_as_of`（数据截止/最近成功同步）、`is_mock`（是否 Mock/离线 AI；真实平台/模型 = NOT VERIFIED）。
+- **金额币种隔离**：`analyze_order_performance.metrics["order.amount_by_currency"]` 为按币种列表，**绝不跨币种求和**。
+
+### 18.3 安全与隔离（验收相关）
+
+- **无 org 参数**：7 个工具 schema 断言不含 `org/organization_id/org_id/user_id/device_id`；org 由后端 SEC-1 依用户 JWT 解析。
+- **多组织无活动组织** → `org_required(409)`；**禁用成员** → `forbidden(403)`；**跨租户 store** → `forbidden(403)`（先按 org 校验店铺归属，不发起跨租户分析）。
+- **只读**：分析/查询仅 GET；`generate_operation_report` 仅创建「报告记录」，无业务数据写、无 execute/SQL/任意 HTTP 绕过。
+- **不泄 secret/PII**：设备凭证/用户 JWT/密钥不返回；输出剔除内部标识；订单分析无买家明文 PII。
+
+### 18.4 自动化测试（真实运行）
+
+| 测试 | 命令（工作目录 `mcp/`） | 结果 |
+|---|---|---|
+| AI 工具契约（Fake 身份 + Fake 分析/运营后端） | `mcp\.venv\Scripts\python.exe tests\verify_ai_tools.py` | **25/25 PASS** |
+| **AI 工具真实集成（真实后端 + 真实 MCP）** | `mcp\.venv\Scripts\python.exe tests\verify_ai_live.py` | **18/18 PASS** |
+| 回归：只读业务 / 统计 / 同步 / 身份解析 | `tests\verify_biz_tools.py` / `verify_stats_tools.py` / `verify_sync_tools.py` / `verify_identity_resolver.py` | **23/23 · 26/26 · 20/20 · 10/10 PASS** |
+
+> 真实集成节选：`trigger_sync(store 101, products, wait=true) -> success`；`analyze_product_performance -> analysis_type=product, is_mock=true, product.total=3`；
+> `analyze_order_performance -> amount_by_currency=[TWD]`（不跨币种）；`generate_operation_report(daily) -> status=ready, data_source=stats_api`；
+> 跨租户 store 201 → **403 forbidden**；多组织设备 → **org_required(409)**；禁用成员 → **403**；无 secret 泄露。**真实 Shopee / MySQL8 / Redis / 真实 LLM = NOT VERIFIED。**
+
+### 18.5 DSH 自然语言分析接入
+
+配置型 bundle `dsh/mcp-ai-bundle/`（`serverName=ai` → 工具名 `mcp__ai__<tool>`；设备凭证经
+`CROSSBORDER_DEVICE_CREDENTIAL` 运行期注入，不入库）。DSH Agent 据自然语言选择上述只读工具，读取后端权威数据后
+用自然语言解释/建议；指标不编造、每个结果可追溯到 `data_source/as_of/is_mock`。详见 `docs/P2.10_MCP_DSH.md` §四。
 
 
 
