@@ -70,19 +70,30 @@ def build_reconciliation(
 def reconciliation_from_result(result, local_total: int = 0) -> dict[str, Any]:
     """从引擎 ``ResourceSyncResult`` 构造对账快照。
 
-    - platform_returned = fetched；created/updated 直接取；failed = len(errors)；
-    - unchanged 由差集推导（fetched - created - updated - failed）。
+    - platform_returned = fetched（平台条目数）；
+    - **守恒按「条目级」比较**：item_created / item_updated（顶层商品/订单），
+      而非含子行（SKU/订单明细）的 created/updated 行数，避免带子行资源误判 balanced=False。
+    - 同时保留 rows_created / rows_updated（行级，含子行）与 count_basis 供透明展示。
     """
-    return build_reconciliation(
-        platform_returned=getattr(result, "fetched", 0),
-        created=getattr(result, "created", 0),
-        updated=getattr(result, "updated", 0),
+    fetched = int(getattr(result, "fetched", 0) or 0)
+    item_created = getattr(result, "item_created", None)
+    item_updated = getattr(result, "item_updated", None)
+    ic = int(item_created) if item_created is not None else int(getattr(result, "created", 0) or 0)
+    iu = int(item_updated) if item_updated is not None else int(getattr(result, "updated", 0) or 0)
+    rec = build_reconciliation(
+        platform_returned=fetched,
+        created=ic,
+        updated=iu,
         failed=len(getattr(result, "errors", []) or []),
         local_total=local_total,
         resource=(getattr(result, "resource", None).value
                   if hasattr(getattr(result, "resource", None), "value")
                   else None),
     )
+    rec["rows_created"] = int(getattr(result, "created", 0) or 0)
+    rec["rows_updated"] = int(getattr(result, "updated", 0) or 0)
+    rec["count_basis"] = "item"
+    return rec
 
 
 # ---------------------------------------------------------------------------

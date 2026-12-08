@@ -74,6 +74,10 @@ class ResourceSyncResult:
     fetched: int = 0
     created: int = 0
     updated: int = 0
+    # 条目级（顶层商品/订单）计数；created/updated 为含子行（SKU/订单明细）的总行数。
+    # 对账「守恒」应以条目级比较（platform_returned == item_created+item_updated+unchanged+failed）。
+    item_created: int = 0
+    item_updated: int = 0
     skipped: int = 0
     pages: int = 0
     truncated: bool = False
@@ -86,6 +90,8 @@ class ResourceSyncResult:
             "fetched": self.fetched,
             "created": self.created,
             "updated": self.updated,
+            "item_created": self.item_created,
+            "item_updated": self.item_updated,
             "skipped": self.skipped,
             "pages": self.pages,
             "truncated": self.truncated,
@@ -390,12 +396,14 @@ class CatalogSyncEngine:
             self.session.add(product)
             self.session.flush()
             result.created += 1
+            result.item_created += 1
         else:
             for k, v in fields.items():
                 setattr(existing, k, v)
             self.session.flush()
             product = existing
             result.updated += 1
+            result.item_updated += 1
         return product
 
     def _upsert_sku(
@@ -589,12 +597,14 @@ class CatalogSyncEngine:
             self.session.add(order)
             self.session.flush()
             result.created += 1
+            result.item_created += 1
         else:
             for k, v in fields.items():
                 setattr(existing, k, v)
             self.session.flush()
             order = existing
             result.updated += 1
+            result.item_updated += 1
         # 明细一致：以本次订单详情为权威，先 upsert 现存明细，再删除「已不存在」的旧行
         # （只针对该订单，非跨订单批量删；空明细来自异常响应时不做删除，避免误删）。
         self._sync_order_items(store, order, detail.item_list, result)
