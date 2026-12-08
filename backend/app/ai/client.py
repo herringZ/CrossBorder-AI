@@ -142,7 +142,28 @@ class LLMClient:
         reservation: "Reservation | None" = None
         if self.cost_ledger is not None and org_id is not None:
             rid = request_id or f"llm_{uuid.uuid4().hex}"
-            reservation = self.cost_ledger.reserve(org_id, rid, est_cost_usd=bound)
+            # P2.12-08 缺陷修复（成本控制不因 Redis 故障失效）：配额后端（Redis）在运行期
+            # 不可用（连接失败/超时等）时，**fail-closed 拒绝调用**，绝不静默绕过配额放行未计费
+            # 的 LLM 调用；并把底层异常统一收敛为 ``LLMUnavailableError``，使上层（Agent Runtime）
+            # 走优雅降级而非 500。reserve 失败时未占用额度，无需 rollback。
+            try:
+                reservation = self.cost_ledger.reserve(org_id, rid, est_cost_usd=bound)
+            except LLMError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 配额后端不可用一律 fail-closed
+                emit_alert(
+                    "llm_cost_quota_backend_unavailable",
+                    severity="error",
+                    organization_id=org_id,
+                    detail={"provider": self.provider.name, "reason": type(exc).__name__},
+                )
+                raise LLMUnavailableError(
+                    "LLM 成本配额后端不可用（"
+                    + type(exc).__name__
+                    + "）；已按 fail-closed 拒绝调用，成本控制不失效",
+                    provider=self.provider.name,
+                    code="quota_backend_unavailable",
+                ) from exc
             if not reservation.allowed:
                 emit_alert(
                     "llm_cost_quota_exceeded",

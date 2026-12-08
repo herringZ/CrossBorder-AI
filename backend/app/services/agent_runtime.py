@@ -305,9 +305,24 @@ class AgentRuntime:
             # P2.11-03：若启用组织级成本台账，则注入（Redis 原子配额 + MySQL 持久化台账，request_id 防重复计费）。
             cost_ledger = None
             try:
-                from app.ai.cost_ledger import build_cost_ledger
+                from app.ai.cost_ledger import (
+                    LLMQuotaBackendError,
+                    build_cost_ledger,
+                    is_cost_ledger_enabled,
+                    is_production_env,
+                )
 
-                cost_ledger = build_cost_ledger(self.session, autocommit=False)
+                try:
+                    cost_ledger = build_cost_ledger(self.session, autocommit=False)
+                except LLMQuotaBackendError as exc:
+                    # P2.12-08：生产启用成本台账但配额后端不可用 -> fail-closed，
+                    # 绝不静默降级为「无台账」放行未计费 LLM（成本控制不失效）。
+                    if is_production_env() and is_cost_ledger_enabled():
+                        return None, [
+                            f"AI 成本配额后端不可用（{type(exc).__name__}）；"
+                            "已按 fail-closed 停用 LLM 叙述，仅返回后端确定性摘要（成本控制不失效）。"
+                        ]
+                    cost_ledger = None
             except Exception:  # noqa: BLE001 - 台账不可用不阻断 AI 主流程（旧内存台账照常）
                 cost_ledger = None
             client = LLMClient(

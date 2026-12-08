@@ -1,0 +1,73 @@
+{
+  "generated_at": "2026-12-08T09:04:17.558885+00:00",
+  "base_url": "http://127.0.0.1:8080",
+  "checks": [
+    {
+      "component": "backend.liveness",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/live 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "backend.readiness",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/ready 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "dependency.db",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/dependencies 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "dependency.redis",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/dependencies 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "dependency.worker",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/dependencies 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "dependency.beat",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/dependencies 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "dependency.llm_provider",
+      "status": "NOT_VERIFIED",
+      "detail": "/health/dependencies 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "monitoring.metrics",
+      "status": "NOT_VERIFIED",
+      "detail": "/metrics 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "frontend",
+      "status": "NOT_VERIFIED",
+      "detail": "前端 http://127.0.0.1:8080 不可达（unreachable (ConnectionRefusedError)）"
+    },
+    {
+      "component": "mcp",
+      "status": "SKIP",
+      "detail": "未配置 MCP_URL（跳过；MCP 无桌面/无实例时无法验证）"
+    },
+    {
+      "component": "alerting",
+      "status": "NOT_VERIFIED",
+      "detail": "配置就绪（ALERT_CHANNELS=log）；端到端告警送达需在真实故障演练中验证（不伪造 PASS）"
+    },
+    {
+      "component": "backup.dir",
+      "status": "SKIP",
+      "detail": "未配置 BACKUP_DIR（备份新鲜度依赖 /metrics 的 backup_last_status）"
+    }
+  ],
+  "summary": {
+    "pass": 0,
+    "fail": 0,
+    "not_verified": 10,
+    "skip": 2
+  },
+  "note": "真实 Redis/MySQL/Docker/前端/告警送达需在具备对应基础设施的主机复跑；本报告不臆造 PASS。"
+}
