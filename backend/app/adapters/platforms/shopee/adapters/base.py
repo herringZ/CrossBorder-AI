@@ -156,19 +156,37 @@ class BaseShopeeAdapter(ShopeeShopAdapter):
         params["_query"] = query
         return params
 
-    def _call(self, auth: ShopAuthorizationContext, api_path: str, *, api_name: str, extra: dict | None = None):
+    def _call(
+        self,
+        auth: ShopAuthorizationContext,
+        api_path: str,
+        *,
+        api_name: str,
+        extra: dict | None = None,
+        idempotent: bool = True,
+    ):
+        """签名并调用；401 时经统一 ``TokenManager`` 刷新后**仅对幂等请求重试一次**。
+
+        - 仅捕获 ``AuthenticationError``（token 失效/过期）触发刷新重试；**不重试其它 HTTP 错误**
+          （403/404/参数/上游 5xx 等由 ``resilient_call`` 的既有策略处理，不在此无限重试）。
+        - 刷新成功 + 令牌可用 + 请求幂等（GET 只读，默认 True）才重签重试一次。
+        - 刷新失败 / 判定需重新授权 / 非幂等请求 -> 原样抛出（fail-closed）。
+        """
         params = self._signed_params(auth, api_path, extra)
         try:
             return resilient_call(
                 self.client, api_path, api_name=api_name, method="GET", params=params, retry=self.retry
             )
         except AuthenticationError:
-            # Token 管理（可选，默认关闭）：令牌失效/过期时经 TokenManager 协调刷新，
-            # 刷新成功则**重新签名**后重试一次；否则原样抛出（fail-closed）。
-            # 真实刷新未接入（NOT VERIFIED）时 try_refresh 返回 False，行为等同默认。
+            # Token 管理（统一，默认经 resolve_biz_access 注入；直接构造时可为 None）。
             tm = self.token_manager
-            if tm is None or not tm.try_refresh(auth.token_ref):
+            if tm is None or not idempotent:
                 raise
+            if not tm.try_refresh(auth.token_ref):
+                raise  # 刷新失败/不可用 -> fail-closed（不再重试）
+            if getattr(tm, "last_needs_reauth", False):
+                raise  # 授权已失效需重新授权 -> fail-closed
+            # 刷新成功：重新签名（新 token）后仅重试一次。
             params = self._signed_params(auth, api_path, extra)
             return resilient_call(
                 self.client, api_path, api_name=api_name, method="GET", params=params, retry=self.retry

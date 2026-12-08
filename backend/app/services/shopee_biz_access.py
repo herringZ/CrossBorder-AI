@@ -33,6 +33,7 @@ from app.adapters.platforms.shopee.adapters import (
 )
 from app.adapters.platforms.shopee.auth import ShopeeCredentialProvider, make_access_token_ref
 from app.adapters.platforms.shopee.client import ShopeeClient
+from app.adapters.platforms.shopee.exceptions import AuthenticationError
 from app.adapters.platforms.shopee.models import (
     Capability,
     ShopAuthorizationContext,
@@ -41,7 +42,7 @@ from app.adapters.platforms.shopee.models import (
     VerificationStatus,
 )
 from app.adapters.platforms.shopee.registry import CapabilityRegistry
-from app.adapters.platforms.shopee.token_manager import TokenManager
+from app.adapters.platforms.shopee.token_manager import RefreshOutcome, TokenManager
 from app.models.enums import (
     AccountStatus,
     CredentialType,
@@ -184,6 +185,63 @@ def compute_effective_capabilities(
     return frozenset(platform_supported & shop_granted & org_authorized & system_set)
 
 
+class ServiceTokenRefresher:
+    """把 ``TokenManager`` 的刷新请求委托给 ``TokenRefreshService``（统一刷新编排）。
+
+    统一刷新语义全部落在 ``TokenRefreshService``：Redis 分布式锁（同 Shop 多 worker）、
+    锁过期可恢复、等待重读、``rotated_at`` CAS 原子保存不覆盖新版本、失败退避、
+    ``invalid_grant`` fail-closed 标记授权失效（凭证 + 店铺 EXPIRED，需重授权）。
+    真实 OAuth 刷新由注入的 ``Refresher`` 决定（D-06）；缺省 ``UnconfiguredRefresher``
+    fail-closed（真实刷新 NOT VERIFIED，不伪造成功）。
+    """
+
+    def __init__(self, service, *, wait_seconds: float | None = 2.0) -> None:  # noqa: ANN001
+        self._service = service
+        self._wait_seconds = wait_seconds
+
+    def refresh(self, token_ref) -> RefreshOutcome:  # noqa: ANN001
+        result = self._service.refresh_credential(
+            token_ref.credential_id, wait_seconds=self._wait_seconds
+        )
+        status = result.get("status")
+        if status in ("success", "refreshed_by_other"):
+            return RefreshOutcome(ok=True, refreshed_by_other=(status == "refreshed_by_other"))
+        return RefreshOutcome(
+            ok=False,
+            error_type=result.get("reason") or status,
+            needs_reauth=bool(result.get("needs_reauth")),
+        )
+
+
+def _build_token_manager(
+    session: Session,
+    provider: ShopeeCredentialProvider,
+    *,
+    refresh_service=None,  # noqa: ANN001 - TokenRefreshService | None（测试可注入）
+    skew_seconds: int | None = None,
+) -> TokenManager:
+    """构造统一 ``TokenManager``：按配置注入 ``ServiceTokenRefresher``。
+
+    - 显式注入 ``refresh_service``（测试/定制）优先；
+    - 否则若 ``settings.token_refresh_enabled`` 为真：用 ``build_default_service``
+      （Redis 锁 + Redis 状态 + 默认 fail-closed Refresher）；
+    - 否则不禁用统一协调器，只是刷新回退到 ``provider.refresh`` 前置检查（向后兼容，
+      fail-closed：真实刷新未接入时不伪造成功）。
+    """
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    skew = int(settings.token_refresh_skew_seconds if skew_seconds is None else skew_seconds)
+    refresher = None
+    if refresh_service is not None:
+        refresher = ServiceTokenRefresher(refresh_service)
+    elif bool(getattr(settings, "token_refresh_enabled", False)):
+        from app.services.token_refresh_service import build_default_service
+
+        refresher = ServiceTokenRefresher(build_default_service(session))
+    return TokenManager(provider, refresher=refresher, skew_seconds=skew)
+
+
 def resolve_biz_access(
     session: Session,
     context: TenantContext,
@@ -192,6 +250,8 @@ def resolve_biz_access(
     client: ShopeeClient,
     registry: CapabilityRegistry | None = None,
     token_manager: TokenManager | None = None,
+    refresh_service=None,  # noqa: ANN001 - TokenRefreshService | None（测试/定制注入）
+    refresh_skew_seconds: int | None = None,
 ) -> StoreAccessContext:
     """把 (TenantContext, store_id) 解析为可执行的 StoreAccessContext。
 
@@ -201,9 +261,15 @@ def resolve_biz_access(
     - store 未授权/无账号/不可用 -> ``BizStoreNotAuthorized``（409）
     - 凭证缺失/失效 -> ``BizCredentialUnavailable``（401）
 
-    P2.9-05 可靠性：默认注入 ``TokenManager`` —— 业务/同步链路遇平台 401 时经
-    「校验→按需刷新→重签→重试一次」自动恢复；真实刷新未接入时 ``try_refresh`` 返回 False，
-    行为等同 fail-closed（不伪造刷新成功），且由状态机/超时回收/锁保证任务可重试、游标不早推。
+    P2.12.1 D-08 统一 Token 管理：默认注入统一 ``TokenManager`` —— 全部只读业务/同步入口
+    （商品/订单/库存/同步全量·增量·断点/MCP 经后端 API）共用同一协调器：
+    - **临近过期主动刷新**（``ensure_usable`` -> ``provider.needs_refresh``）；
+    - **401 触发刷新**（Adapter ``_call`` 捕获 ``AuthenticationError`` 后 ``try_refresh`` 重签重试一次）；
+    - **刷新编排统一**（``ServiceTokenRefresher`` -> ``TokenRefreshService``：Redis 分布式锁、
+      锁过期可恢复、等待重读、``rotated_at`` CAS 原子保存不覆盖新版本、失败退避、
+      ``invalid_grant`` fail-closed 标记授权失效需重授权）；
+    - 真实 OAuth 刷新未接入（D-06）时 ``refresher`` 为 ``UnconfiguredRefresher``，
+      ``try_refresh`` 返回 False，行为等同 fail-closed（**不伪造刷新成功**）。
     """
     registry = registry or CapabilityRegistry()
 
@@ -251,19 +317,23 @@ def resolve_biz_access(
     if credential is None:
         raise BizCredentialUnavailable("店铺凭证缺失（未授权或已解绑）")
 
-    # 5) 构造服务端 CredentialProvider 并校验 token 可用性（过期/撤销 -> fail-closed）。
+    # 5) 构造服务端 CredentialProvider + 统一 TokenManager，确保令牌可用
+    #    （临近过期主动刷新；不可用则刷新；刷新失败 fail-closed）。
     provider = ShopeeCredentialProvider(
         PlatformCredentialService(session, context),
         PlatformAppCredentialService(),
         platform_account_id=account.id,
     )
     token_ref = make_access_token_ref(credential.id)
+    tm = token_manager if token_manager is not None else _build_token_manager(
+        session, provider, refresh_service=refresh_service, skew_seconds=refresh_skew_seconds,
+    )
     try:
-        usable = provider.validate(token_ref)
-    except Exception:  # noqa: BLE001 - 任何异常均视为凭证不可用（fail-closed）
-        usable = False
-    if not usable:
-        raise BizCredentialUnavailable("店铺凭证已失效（过期或已撤销）")
+        tm.ensure_usable(token_ref)
+    except AuthenticationError as exc:
+        # 凭证不可用（过期/撤销/刷新失败）-> fail-closed（401 credential_unavailable）。
+        # 若刷新判定授权失效，TokenRefreshService 已标记凭证/店铺 EXPIRED（需重授权）。
+        raise BizCredentialUnavailable("店铺凭证已失效（过期或已撤销）") from exc
 
     # 6) 授权权限快照 -> 能力解析（fail-closed；四集合求交，L1）。
     #    店铺快照**只**来自 credential.scopes（不读 env 回退）；scopes 为空 => 空能力集。
@@ -308,8 +378,8 @@ def resolve_biz_access(
     )
 
     # 8) 构造 Adapter（Local/CB 由 shop_type 元数据映射；单一实现，差异由能力矩阵驱动）。
-    #    P2.9-05：默认注入 TokenManager（401→刷新→重签→重试一次），支持注入定制（测试）。
-    tm = token_manager if token_manager is not None else TokenManager(provider)
+    #    P2.12.1 D-08：注入**同一个**统一 TokenManager（临近过期主动刷新 + 401→刷新→重签→
+    #    幂等重试一次）；支持注入定制（测试）。
     adapter_cls = _ADAPTER_CLASSES.get(adapter_shop_type, BaseShopeeAdapter)
     adapter = adapter_cls(
         client=client,
@@ -337,6 +407,7 @@ __all__ = [
     "resolve_biz_access",
     "parse_permissions",
     "compute_effective_capabilities",
+    "ServiceTokenRefresher",
     "ENV_APP_PERMISSIONS",
     "ENV_SYSTEM_CAPABILITIES_ENABLED",
 ]

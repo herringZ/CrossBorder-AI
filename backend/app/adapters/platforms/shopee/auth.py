@@ -103,6 +103,21 @@ class ShopeeCredentialProvider:
         self._tokens.revoke_account_credentials(self._account_id, purge_secret=True)
         # revoke 已将凭证置 REVOKED 并清除敏感值；解绑后立即不可用。
 
+    def needs_refresh(self, token_ref: AccessTokenRef, *, skew_seconds: int = 300) -> bool:
+        """令牌是否临近过期（进入刷新窗口）——供 ``TokenManager`` 做**主动刷新**判定。
+
+        仅当 **access token 维度的临近/已过期** 才返回 True（missing refresh token /
+        refresh token 不可用属于「不可刷新」，不在此处主动刷新）。判定异常一律 False
+        （不因探测失败阻断仍有效的读取）。
+        """
+        try:
+            pre = self._tokens.refresh_precheck(self._account_id, skew_seconds=int(skew_seconds))
+        except Exception:  # noqa: BLE001 - 探测异常视为无需主动刷新（fail-safe）
+            return False
+        if not pre.get("should_refresh"):
+            return False
+        return str(pre.get("reason") or "").startswith("access_token")
+
     def refresh(self, token_ref: AccessTokenRef) -> None:
         """刷新前置检查（真实刷新由 P2.6-002 TokenRefresher 负责；此处 fail-closed）。"""
         pre = self._tokens.refresh_precheck(self._account_id)
