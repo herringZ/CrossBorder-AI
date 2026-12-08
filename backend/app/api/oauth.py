@@ -50,7 +50,11 @@ _PLATFORM_DIR = _REPO_ROOT / "platform"
 if _PLATFORM_DIR.is_dir() and str(_PLATFORM_DIR) not in sys.path:
     sys.path.insert(0, str(_PLATFORM_DIR))
 
-from crossborder_oauth.code_store import InMemoryCodeConsumptionStore, hash_code  # noqa: E402
+from crossborder_oauth.code_store import (  # noqa: E402
+    InMemoryCodeConsumptionStore,
+    RedisCodeConsumptionStore,
+    hash_code,
+)
 from crossborder_oauth.config import OAuthSecurityConfig  # noqa: E402
 from crossborder_oauth.errors import (  # noqa: E402
     CodeReplayError,
@@ -69,8 +73,28 @@ from crossborder_oauth.state import OAuthStateService, build_authorize_url, hash
 
 router = APIRouter(prefix="/api/v1/oauth", tags=["oauth"])
 
-# 进程级 code 一次性存储（单实例/测试）；生产多实例应换 RedisCodeConsumptionStore（未联调）。
+# code 一次性消费存储（防同码重放，纵深防御；Shopee 侧 code 本身一次性为主防线）。
+# - 默认：进程级 InMemoryCodeConsumptionStore（单实例/测试）。
+# - 生产多实例：设置 ``PLATFORM_OAUTH_CODE_STORE_BACKEND=redis`` 使用共享 RedisCodeConsumptionStore，
+#   使不同实例共享去重（Redis SETNX EX）。真实 Redis 真跑 = NOT VERIFIED（无 Redis 环境不伪造）。
 _CODE_STORE = InMemoryCodeConsumptionStore()
+_REDIS_CODE_STORE = None
+
+
+def _code_consumption_store():
+    """选择 code 一次性消费存储：默认进程内；显式配置 redis 时用共享去重（构建失败回退进程内）。"""
+    backend = (os.environ.get("PLATFORM_OAUTH_CODE_STORE_BACKEND") or "memory").strip().lower()
+    if backend == "redis":
+        global _REDIS_CODE_STORE
+        if _REDIS_CODE_STORE is None:
+            try:
+                from app.redis_client import get_redis
+
+                _REDIS_CODE_STORE = RedisCodeConsumptionStore(get_redis())
+            except Exception:  # noqa: BLE001 - Redis 不可用回退进程内（不多实例共享，但不下线回调）
+                return _CODE_STORE
+        return _REDIS_CODE_STORE
+    return _CODE_STORE
 
 
 def _config() -> OAuthSecurityConfig:
@@ -109,6 +133,23 @@ def _resolve_shop_profile(shop_id: str) -> tuple[ShopType, str | None]:
     NOT VERIFIED**；此处 Mock 一律返回 UNKNOWN / None（契约：取不到则 UNKNOWN，禁止猜测）。
     """
     return ShopType.UNKNOWN, None
+
+
+def _resolve_bound_shop_id(requested_shop_id, pair) -> tuple[str | None, str | None]:
+    """解析并校验用于绑定 Store 的 shop_id（防把 token 绑到错误店铺）。
+
+    - **权威优先**：优先采用 Shopee 兑换结果里的 ``shop_id``（真实 token/get 返回），
+      仅在缺失时才回落到客户端回传的 ``shop_id`` 或兑换结果的 ``external_account_id``。
+    - **一致性校验（纵深防御）**：当客户端回传 ``shop_id`` 与兑换结果的权威 ``shop_id``
+      同时存在且不一致时 -> 返回错误码 ``shop_id_mismatch``，不落库。
+    返回 ``(resolved_shop_id, error_code_or_None)``。
+    """
+    authoritative = getattr(pair, "shop_id", None)
+    external = getattr(pair, "external_account_id", None)
+    if requested_shop_id and authoritative and str(requested_shop_id) != str(authoritative):
+        return None, "shop_id_mismatch"
+    resolved = requested_shop_id or authoritative or external
+    return (str(resolved) if resolved is not None else None), None
 
 
 def _get_or_create_store(db: Session, ctx: TenantContext, shop_id: str) -> Store:
@@ -260,8 +301,12 @@ def callback(
     except RedirectUriError:
         return _err(400, "invalid_redirect_uri", "回调地址与授权绑定不一致")
 
-    # code 一次性（防重放）
-    if not _CODE_STORE.try_consume(hash_code(code)):
+    # code 一次性（防重放）。存储可配置（默认进程内；生产多实例可置 redis 共享去重）。
+    try:
+        consumed = _code_consumption_store().try_consume(hash_code(code))
+    except Exception:  # noqa: BLE001 - 去重存储不可用：Shopee 侧 code 一次性仍是主防线，不阻断合法回调
+        consumed = True
+    if not consumed:
         return _err(409, "code_replayed", "authorization code 已被使用")
 
     # 兑换 code（真实 Adapter 联网；非生产默认 Mock = NOT VERIFIED）
@@ -275,7 +320,10 @@ def callback(
     except TokenExchangeError as exc:  # 下游错误 -> 502，不泄露细节/不泄露 token
         return _err(502, "exchange_failed", f"code 兑换失败: {type(exc).__name__}")
 
-    resolved_shop_id = shop_id or pair.external_account_id
+    resolved_shop_id, shop_err = _resolve_bound_shop_id(shop_id, pair)
+    if shop_err:
+        # 客户端 shop_id 与兑换结果的权威 shop_id 不一致 -> 拒绝（防 token 绑定错误店铺）
+        return _err(400, shop_err, "shop_id 与授权兑换结果不一致")
     if not resolved_shop_id:
         return _err(400, "missing_shop_id", "无法确定 shop_id")
 
