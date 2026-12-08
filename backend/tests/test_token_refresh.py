@@ -219,3 +219,100 @@ def test_scan_refreshes_only_due(engine) -> None:
 def test_unconfigured_refresher_fails_closed() -> None:
     r = UnconfiguredRefresher().refresh("any")
     assert r.ok is False and r.error_type == "refresher_not_configured"
+
+
+# ===========================================================================
+# P2.12.2 TASK-02（DEF-LC-03）：刷新锁 release 必须在 DB commit 之后
+# ===========================================================================
+def test_lock_release_only_after_commit(engine) -> None:
+    """回归：成功刷新的 DB commit 必须发生在锁 release 之前（消除 release 早于 commit 窗口）。"""
+    with Session(engine) as s:
+        _save(s)
+        rid = _cred_id(s, ACCT, CredentialType.ACCESS_TOKEN)
+        events: list[str] = []
+
+        class _RecordingLock(InMemoryLockManager):
+            def release(self, key: str, token: str) -> None:
+                events.append("release")
+                super().release(key, token)
+
+        refresher = FakeRefresher(RefreshResult(
+            ok=True, access_token="NEW-A", refresh_token="NEW-R",
+            access_expires_in=3600, refresh_expires_in=7200))
+        svc = TokenRefreshService(
+            s, refresher=refresher, lock=_RecordingLock(),
+            state_store=InMemoryRefreshStateStore(),
+        )
+
+        def _on_after_commit(session) -> None:  # noqa: ANN001
+            events.append("commit")
+
+        event.listen(Session, "after_commit", _on_after_commit)
+        try:
+            res = svc.refresh_credential(rid)
+        finally:
+            event.remove(Session, "after_commit", _on_after_commit)
+
+        assert res["status"] == "success"
+        assert "commit" in events, f"刷新未在锁内提交（events={events}）"
+        assert "release" in events, f"锁未释放（events={events}）"
+        assert events.index("commit") < events.index("release"), (
+            f"commit 必须早于 release，实际顺序={events}"
+        )
+
+
+def test_lock_release_after_commit_cross_session(engine, tmp_path) -> None:
+    """回归（强证据）：释放锁的瞬间，另一独立连接已能读到**已提交**的新 token。
+
+    - 新实现：``refresh_credential`` 在锁内 ``commit`` 后才 ``release`` → 观察者看到 ``NEW-CROSS``。
+    - 旧实现：``release`` 发生在 commit 之前 → 观察者只能读到旧值（``OLD-ACCESS``），本用例失败。
+    """
+    db_path = tmp_path / "refresh_window.db"
+    url = f"sqlite:///{db_path}"
+    eng_worker = create_engine(url, connect_args={"check_same_thread": False})
+    eng_observer = create_engine(url, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(eng_worker)
+
+    with Session(eng_worker) as s:
+        s.add_all([
+            Organization(id=ORG, name="Org", slug="org"),
+            User(id=USER, email="u@example.com"),
+            Store(id=STORE, organization_id=ORG, platform=Platform.SHOPEE, name="S1",
+                  external_store_id="s1", status=StoreStatus.AUTHORIZED),
+            PlatformAccount(id=ACCT, organization_id=ORG, store_id=STORE, platform=Platform.SHOPEE,
+                            account_type=AccountType.MERCHANT, external_account_id="m1"),
+        ])
+        s.commit()
+        _save(s)  # access=OLD-ACCESS / refresh=OLD-REFRESH，并提交
+        rid = _cred_id(s, ACCT, CredentialType.ACCESS_TOKEN)
+
+    observed: dict = {}
+
+    class _ObservingLock(InMemoryLockManager):
+        def release(self, key: str, token: str) -> None:
+            # 独立连接读取「此刻已提交」的值：证明 commit 已先于 release 生效。
+            with Session(eng_observer) as so:
+                observed["access_at_release"] = PlatformCredentialService(
+                    so, _ctx()
+                ).get_plaintext_internal(ACCT, CredentialType.ACCESS_TOKEN)
+            super().release(key, token)
+
+    refresher = FakeRefresher(RefreshResult(
+        ok=True, access_token="NEW-CROSS", refresh_token="NEWR-CROSS",
+        access_expires_in=3600, refresh_expires_in=7200))
+    try:
+        with Session(eng_worker) as s:
+            svc = TokenRefreshService(
+                s, refresher=refresher, lock=_ObservingLock(),
+                state_store=InMemoryRefreshStateStore(),
+            )
+            res = svc.refresh_credential(rid)
+            # 刻意不在锁外提交：验证服务已在锁内提交
+            assert res["status"] == "success"
+        assert observed.get("access_at_release") == "NEW-CROSS", (
+            f"release 时其他连接读到 {observed.get('access_at_release')!r}，说明 commit 未在 release 之前"
+        )
+    finally:
+        eng_worker.dispose()
+        eng_observer.dispose()
+

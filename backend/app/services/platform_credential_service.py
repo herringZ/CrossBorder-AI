@@ -160,7 +160,10 @@ class PlatformCredentialService:
         if refresh_token is not None:
             self._upsert(account_id, CredentialType.REFRESH_TOKEN, refresh_token,
                          now + timedelta(seconds=refresh_expires_in))
+        # P2.12.2 TASK-01：先 flush 让新建（尚未入库）的凭证可被查询到，
+        # 保证授权 scope 快照能可靠写入 access/refresh 两行（此前依赖 autoflush 的隐式行为）。
         if scopes is not None:
+            self.session.flush()
             for ctype in (CredentialType.ACCESS_TOKEN, CredentialType.REFRESH_TOKEN):
                 cred = self.repo.get_by_account_type(account_id, ctype)
                 if cred is not None:

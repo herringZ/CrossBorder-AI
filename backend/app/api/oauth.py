@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -124,6 +125,28 @@ def _default_redirect_uri() -> str | None:
 def _err(status: int, code: str, detail: str) -> JSONResponse:
     # 统一错误结构；detail 不含敏感信息/内部细节
     return JSONResponse(status_code=status, content={"detail": detail, "code": code})
+
+
+def _normalize_scopes(raw) -> str | None:
+    """规范化授权 scope 快照（P2.12.2 TASK-01）。
+
+    接受 ``None`` / ``str`` / ``list[str]``（如 token 响应 ``scope``、回调 ``scope`` 参数）。
+    按逗号或任意空白切分、去重并保序、以逗号连接（与 ``PlatformCredential.scopes`` 约定一致：
+    逗号分隔，如 ``product,order``；读取侧 ``parse_permissions`` 同时兼容空格/逗号）。
+    空值/仅分隔符 -> ``None``（**不伪造**：无 scope 来源时保持 fail-closed 空集，绝不默认放权）。
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        parts = [str(p) for p in raw]
+    else:
+        parts = re.split(r"[,\s]+", str(raw))
+    seen: list[str] = []
+    for part in parts:
+        token = part.strip()
+        if token and token not in seen:
+            seen.append(token)
+    return ",".join(seen) if seen else None
 
 
 def _resolve_shop_profile(shop_id: str) -> tuple[ShopType, str | None]:
@@ -262,11 +285,19 @@ def callback(
     state: str,
     shop_id: str | None = None,
     main_account_id: str | None = None,
+    scope: str | None = None,
+    scopes: str | None = None,
     redirect_uri: str | None = None,
     ctx: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ) -> dict:
     """OAuth 回调：校验 state → 兑换 code（真实 Adapter/Mock）→ 加密保存 Token → 绑定/更新 Store。
+
+    **P2.12.2 TASK-01（D-06 遗留）**：授权 scope 快照写入 ``PlatformCredential.scopes``
+    （供能力判定/审计）。scope 来源优先级：① token/授权响应里的 ``scope``/``scopes`` 字段
+    （经 ``getattr(pair, "scopes", None)`` 提取，真实适配器提供时即生效）；② 回调查询参数
+    ``scope``（部分 OAuth 提供方在重定向时回带授权 scope，空格/逗号分隔均可）。均缺失 -> 不写入
+    （保持 fail-closed 空快照，绝不默认放权）。
 
     **生产 fail-closed**：兑换器构造失败（缺配置/环境非法）→ 503，绝不回退 Mock；
     在消费 state / code 之前完成构造，避免误配置烧毁一次性 state/code。
@@ -329,6 +360,9 @@ def callback(
 
     shop_type, merchant_id = _resolve_shop_profile(str(resolved_shop_id))
 
+    # 授权 scope 快照：token/授权响应（pair.scopes）优先，其次回调 scope 参数；均缺失则 None（fail-closed）。
+    granted_scopes = _normalize_scopes(getattr(pair, "scopes", None) or scope or scopes)
+
     try:
         store = _get_or_create_store(db, ctx, str(resolved_shop_id))
         account = _get_or_create_account(db, ctx, store, str(resolved_shop_id))
@@ -339,6 +373,7 @@ def callback(
             refresh_token=pair.refresh_token,
             access_expires_in=pair.access_expires_in,
             refresh_expires_in=pair.refresh_expires_in,
+            scopes=granted_scopes,
         )
         _mark_store_authorized(db, ctx, store, shop_type, merchant_id)
         db.commit()

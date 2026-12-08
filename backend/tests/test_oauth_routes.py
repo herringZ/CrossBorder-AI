@@ -282,3 +282,91 @@ def test_callback_exchange_failure_502(client):
 def test_status_unknown_404(client):
     r = client.get("/api/v1/oauth/status", params={"state": "no-such"}, headers=auth())
     assert r.status_code == 404
+
+
+# ---------------- P2.12.2 TASK-01：credential.scopes 写入 ----------------
+
+def _creds_for_shop(engine, shop_id: str) -> list[PlatformCredential]:
+    with Session(engine) as s:
+        acct = s.execute(
+            select(PlatformAccount).where(PlatformAccount.external_account_id == shop_id)
+        ).scalar_one()
+        return list(s.execute(
+            select(PlatformCredential).where(PlatformCredential.platform_account_id == acct.id)
+        ).scalars().all())
+
+
+def test_callback_persists_scopes_from_scope_param(client, engine):
+    """回调携带 scope 参数（如 product order）-> 规范化后写入 access/refresh 两行 credential.scopes。"""
+    state, _ = _authorize(client, auth())
+    r = client.get(
+        "/api/v1/oauth/callback",
+        params={"code": _code("scopeA"), "state": state, "shop_id": "556001",
+                "scope": "product order"},
+        headers=auth(),
+    )
+    assert r.status_code == 200, r.text
+    assert "MOCK_ACCESS" not in r.text
+    creds = _creds_for_shop(engine, "556001")
+    assert {c.credential_type.value for c in creds} >= {"access_token", "refresh_token"}
+    # 空格分隔 -> 规范化为逗号分隔；access/refresh 均写入
+    assert {c.scopes for c in creds} == {"product,order"}
+
+
+def test_callback_persists_scopes_from_exchange_response(client, engine, monkeypatch):
+    """token/授权响应里的 scopes 字段（pair.scopes）优先于回调参数，写入 credential.scopes。"""
+    from types import SimpleNamespace
+
+    import app.api.oauth as oauth_module
+
+    class _ScopedExchanger:
+        is_mock = True
+
+        def exchange_code(self, code, redirect_uri, code_verifier=None,
+                          *, shop_id=None, main_account_id=None):
+            sid = str(shop_id) if shop_id is not None else "MOCK-ACC"
+            return SimpleNamespace(
+                access_token="MOCK_ACCESS_SCOPED", refresh_token="MOCK_REFRESH_SCOPED",
+                access_expires_in=3600, refresh_expires_in=7200,
+                external_account_id=sid, shop_id=sid, merchant_id=None,
+                scopes="product,order,logistics",
+            )
+
+    monkeypatch.setattr(oauth_module, "_build_exchanger", lambda: _ScopedExchanger())
+    state, _ = _authorize(client, auth())
+    r = client.get(
+        "/api/v1/oauth/callback",
+        params={"code": _code("scopeB"), "state": state, "shop_id": "556003",
+                "scope": "product"},  # 回调 param 存在，但 pair.scopes 优先
+        headers=auth(),
+    )
+    assert r.status_code == 200, r.text
+    creds = _creds_for_shop(engine, "556003")
+    assert {c.scopes for c in creds} == {"product,order,logistics"}
+
+
+def test_callback_scopes_absent_stays_fail_closed(client, engine):
+    """无任何 scope 来源 -> credential.scopes 保持 None（fail-closed，绝不默认放权）。"""
+    state, _ = _authorize(client, auth())
+    r = client.get(
+        "/api/v1/oauth/callback",
+        params={"code": _code("scopeC"), "state": state, "shop_id": "556002"},
+        headers=auth(),
+    )
+    assert r.status_code == 200, r.text
+    creds = _creds_for_shop(engine, "556002")
+    assert creds and all(c.scopes is None for c in creds)
+
+
+def test_normalize_scopes_helper():
+    from app.api.oauth import _normalize_scopes
+
+    assert _normalize_scopes(None) is None
+    assert _normalize_scopes("") is None
+    assert _normalize_scopes("   ") is None
+    assert _normalize_scopes("product order") == "product,order"
+    assert _normalize_scopes("product,order") == "product,order"
+    assert _normalize_scopes(" product , order , product ") == "product,order"  # 去重保序
+    assert _normalize_scopes(["product", "order"]) == "product,order"
+    assert _normalize_scopes(["product", "product", "logistics"]) == "product,logistics"
+

@@ -264,7 +264,10 @@ class TokenRefreshService:
            超时仍无变化 → ``skipped_locked``。
         3. **拿到锁**：``rotated_at`` 观察值 + 原子 ``apply_refresh_result``（CAS）——
            绝不用旧值覆盖他人新写入（``skipped_stale``）。
-        4. 失败：记录退避状态；``invalid_grant``/refresh token 不可用 → **标记授权失效
+        4. **提交在释放锁之前**（P2.12.2 TASK-02 / DEF-LC-03）：锁内完成 DB ``commit`` 后才
+           在 ``finally`` 释放锁，消除「release 早于 commit」窗口——避免另一 worker 抢锁后读到
+           未提交的旧 ``rotated_at`` 并重复调用刷新器（一次性 refresh_token 会被烧毁）。
+        5. 失败：记录退避状态；``invalid_grant``/refresh token 不可用 → **标记授权失效
            （凭证 + 店铺 EXPIRED，需重授权）** 并返回 ``needs_reauth=True``（fail-closed）。
         结果 dict 始终含 ``needs_reauth``（是否需重新授权），不含任何明文 token。
         """
@@ -292,58 +295,67 @@ class TokenRefreshService:
             return {"status": "skipped_locked", "needs_reauth": False}
 
         try:
-            refresh_cred = self._refresh_cred(cred)
-            if refresh_cred is None:
-                self._record_failure(cred, "missing_refresh_token", now)
-                self._audit("token.refresh_failed", cred, {"reason": "missing_refresh_token"})
-                return {"status": "failed", "reason": "missing_refresh_token", "needs_reauth": False}
-            if refresh_cred.status in (AccountStatus.REVOKED, AccountStatus.INVALID):
-                self._mark_expired(cred)
-                self._record_failure(cred, "refresh_token_unusable", now)
-                self._audit("token.refresh_failed", cred, {"reason": "refresh_token_unusable"})
-                return {"status": "failed", "reason": "refresh_token_unusable", "needs_reauth": True}
-
-            observed_access = cred.rotated_at
-            observed_refresh = refresh_cred.rotated_at
-            result = self.refresher.refresh(refresh_cred.secret_value)
-
-            if not result.ok:
-                reason = result.error_type or "refresh_failed"
-                state = self._record_failure(cred, reason, now)
-                needs_reauth = reason in _INVALID_GRANT
-                self._audit(
-                    "token.refresh_failed", cred,
-                    {"reason": reason, "attempts": state["attempts"], "needs_reauth": needs_reauth},
-                )
-                if needs_reauth:
-                    self._mark_expired(cred)
-                return {"status": "failed", "reason": reason, "needs_reauth": needs_reauth, **state}
-
-            applied = self.apply_refresh_result(
-                cred.id,
-                observed_access,
-                access_token=result.access_token or "",
-                access_expires_in=result.access_expires_in,
-                refresh_credential_id=refresh_cred.id,
-                observed_refresh_rotated_at=observed_refresh,
-                refresh_token=result.refresh_token,
-                refresh_expires_in=result.refresh_expires_in,
-            )
-            if not applied:
-                # 竞态：被并发更新（rotated_at 已变）-> 不覆盖新版本；等待重读最新可用性由调用方再校验。
-                self._audit("token.refresh_skipped_stale", cred, {"reason": "rotated_at_changed"})
-                return {"status": "skipped_stale", "needs_reauth": False}
-
-            self.state_store.set(
-                cred.id,
-                {"refresh_status": "success", "failure_reason": None, "attempts": 0,
-                 "updated_at": now.isoformat()},
-                self.settings.token_refresh_state_ttl_seconds,
-            )
-            self._audit("token.refresh_success", cred, {"credential_id": cred.id})
-            return {"status": "success", "needs_reauth": False}
+            # P2.12.2 TASK-02（DEF-LC-03）：先在锁内计算刷新结果，**在释放锁之前提交 DB 变更**，
+            # 消除「release 早于 commit」窗口。否则另一 worker 可能在本 worker 提交前抢到锁、
+            # 读到未提交的旧 rotated_at 并再次调用刷新器——对一次性 refresh_token 会烧毁令牌。
+            outcome = self._refresh_locked(cred, now)
+            self.session.commit()
+            return outcome
         finally:
             self.lock.release(lock_key, lock_token)
+
+    def _refresh_locked(self, cred: PlatformCredential, now: datetime) -> dict:
+        """锁内执行刷新逻辑并返回结果 dict（**不提交/不释放锁**，由 ``refresh_credential`` 统一提交）。"""
+        refresh_cred = self._refresh_cred(cred)
+        if refresh_cred is None:
+            self._record_failure(cred, "missing_refresh_token", now)
+            self._audit("token.refresh_failed", cred, {"reason": "missing_refresh_token"})
+            return {"status": "failed", "reason": "missing_refresh_token", "needs_reauth": False}
+        if refresh_cred.status in (AccountStatus.REVOKED, AccountStatus.INVALID):
+            self._mark_expired(cred)
+            self._record_failure(cred, "refresh_token_unusable", now)
+            self._audit("token.refresh_failed", cred, {"reason": "refresh_token_unusable"})
+            return {"status": "failed", "reason": "refresh_token_unusable", "needs_reauth": True}
+
+        observed_access = cred.rotated_at
+        observed_refresh = refresh_cred.rotated_at
+        result = self.refresher.refresh(refresh_cred.secret_value)
+
+        if not result.ok:
+            reason = result.error_type or "refresh_failed"
+            state = self._record_failure(cred, reason, now)
+            needs_reauth = reason in _INVALID_GRANT
+            self._audit(
+                "token.refresh_failed", cred,
+                {"reason": reason, "attempts": state["attempts"], "needs_reauth": needs_reauth},
+            )
+            if needs_reauth:
+                self._mark_expired(cred)
+            return {"status": "failed", "reason": reason, "needs_reauth": needs_reauth, **state}
+
+        applied = self.apply_refresh_result(
+            cred.id,
+            observed_access,
+            access_token=result.access_token or "",
+            access_expires_in=result.access_expires_in,
+            refresh_credential_id=refresh_cred.id,
+            observed_refresh_rotated_at=observed_refresh,
+            refresh_token=result.refresh_token,
+            refresh_expires_in=result.refresh_expires_in,
+        )
+        if not applied:
+            # 竞态：被并发更新（rotated_at 已变）-> 不覆盖新版本；等待重读最新可用性由调用方再校验。
+            self._audit("token.refresh_skipped_stale", cred, {"reason": "rotated_at_changed"})
+            return {"status": "skipped_stale", "needs_reauth": False}
+
+        self.state_store.set(
+            cred.id,
+            {"refresh_status": "success", "failure_reason": None, "attempts": 0,
+             "updated_at": now.isoformat()},
+            self.settings.token_refresh_state_ttl_seconds,
+        )
+        self._audit("token.refresh_success", cred, {"credential_id": cred.id})
+        return {"status": "success", "needs_reauth": False}
 
     def _others_refreshed(self, credential_id: int, observed_rotated_at: datetime | None) -> bool:
         """重读凭证，判断是否已被其它 worker 刷新（``rotated_at`` 前移）。"""
