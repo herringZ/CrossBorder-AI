@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
 from app.core.config import get_settings  # noqa: E402
 from app.db.base import Base  # noqa: E402
 import app.models  # noqa: E402,F401  确保所有模型注册到 Base.metadata
+import app.ai.cost_ledger  # noqa: E402,F401  P2.11-03：LLM 成本台账模型（llm_usage_ledger）
 
 config = context.config
 

@@ -1,0 +1,171 @@
+{
+    "generated_at_utc":  "2026-12-08T07:32:05.6367738Z",
+    "host":  "HERRING",
+    "mysql_version":  "C:\\Users\\78636\\.cb-infra-verify\\mysql\\mysql-8.0.37-winx64\\bin\\mysqld.exe  Ver 8.0.37 for Win64 on x86_64 (MySQL Community Server - GPL)",
+    "src_port":  3311,
+    "dst_port":  3312,
+    "steps":  {
+                  "start_instances":  "PASS",
+                  "migrate_upgrade":  "PASS",
+                  "backup":  "PASS",
+                  "verify_backup":  "PASS",
+                  "restore_full":  "PASS",
+                  "full_backup_reconcile":  "PASS",
+                  "binlog_pitr":  "PASS",
+                  "final_reconcile":  "PASS",
+                  "app_connect":  "PASS"
+              },
+    "counts":  {
+                   "source_after_post_writes":  {
+                                                    "organizations":  2,
+                                                    "users":  1,
+                                                    "organization_members":  1,
+                                                    "stores":  2,
+                                                    "shopee_products":  4,
+                                                    "shopee_product_skus":  3,
+                                                    "shopee_orders":  3,
+                                                    "shopee_order_items":  4,
+                                                    "shopee_inventory":  3,
+                                                    "operation_reports":  1,
+                                                    "operation_suggestions":  1,
+                                                    "alembic_version":  1
+                                                },
+                   "restored_full_only":  {
+                                              "organizations":  2,
+                                              "users":  1,
+                                              "organization_members":  1,
+                                              "stores":  2,
+                                              "shopee_products":  3,
+                                              "shopee_product_skus":  3,
+                                              "shopee_orders":  2,
+                                              "shopee_order_items":  4,
+                                              "shopee_inventory":  3,
+                                              "operation_reports":  1,
+                                              "operation_suggestions":  1,
+                                              "alembic_version":  1
+                                          },
+                   "full_backup_only_missing_post_rows":  2,
+                   "restored_after_pitr":  {
+                                               "organizations":  2,
+                                               "users":  1,
+                                               "organization_members":  1,
+                                               "stores":  2,
+                                               "shopee_products":  4,
+                                               "shopee_product_skus":  3,
+                                               "shopee_orders":  3,
+                                               "shopee_order_items":  4,
+                                               "shopee_inventory":  3,
+                                               "operation_reports":  1,
+                                               "operation_suggestions":  1,
+                                               "alembic_version":  1
+                                           }
+               },
+    "rpo":  {
+                "post_backup_rows":  2,
+                "full_backup_only_rows_lost":  2,
+                "after_binlog_replay_rows_lost":  0,
+                "measured_row_loss_after_pitr":  0,
+                "note":  "PITR recovered all post-backup rows; RPO(row-loss)=0"
+            },
+    "rto":  {
+                "full_restore_seconds":  4.56,
+                "binlog_replay_seconds":  1.09,
+                "migration_seconds_reference":  6.41,
+                "backup_seconds_reference":  2.12,
+                "total_recovery_seconds":  5.65,
+                "note":  "RTO = full restore + binlog replay + reconciliation (measured on localhost throwaway instance)"
+            },
+    "ok":  true,
+    "migration":  {
+                      "seconds":  6.41,
+                      "from":  null,
+                      "to":  "0015_llm_cost_ledger",
+                      "head":  "0015_llm_cost_ledger"
+                  },
+    "seed_counts_at_backup":  {
+                                  "organizations":  2,
+                                  "users":  1,
+                                  "organization_members":  1,
+                                  "stores":  2,
+                                  "shopee_products":  3,
+                                  "shopee_product_skus":  3,
+                                  "shopee_orders":  2,
+                                  "shopee_order_items":  4,
+                                  "shopee_inventory":  3,
+                                  "operation_reports":  1,
+                                  "operation_suggestions":  1
+                              },
+    "seed_total_rows":  23,
+    "backup":  {
+                   "seconds":  2.12,
+                   "backup_id":  "crossborder_src-20261208T073232Z",
+                   "artifact":  "crossborder_src-20261208T073231Z.sql.gz",
+                   "bytes":  7914,
+                   "sha256":  "362847cf7dfe1e7b7af5d2bcad27c78ee379daaa9dbc88ef646510891f7fd926",
+                   "binlog_file":  "mysql-bin.000002",
+                   "binlog_pos":  157
+               },
+    "backup_verify":  {
+                          "ok":  true,
+                          "checks":  [
+                                         {
+                                             "name":  "schema",
+                                             "status":  "PASS",
+                                             "detail":  ""
+                                         },
+                                         {
+                                             "name":  "binlog_coords",
+                                             "status":  "PASS",
+                                             "detail":  ""
+                                         },
+                                         {
+                                             "name":  "size:crossborder_src-20261208T073231Z.sql.gz",
+                                             "status":  "PASS",
+                                             "detail":  "manifest=7914 actual=7914"
+                                         },
+                                         {
+                                             "name":  "sha256:crossborder_src-20261208T073231Z.sql.gz",
+                                             "status":  "PASS",
+                                             "detail":  "match"
+                                         },
+                                         {
+                                             "name":  "encrypted:crossborder_src-20261208T073231Z.sql.gz",
+                                             "status":  "PASS",
+                                             "detail":  "alg=none"
+                                         },
+                                         {
+                                             "name":  "gzip:crossborder_src-20261208T073231Z.sql.gz",
+                                             "status":  "PASS",
+                                             "detail":  "decompressed=84805B"
+                                         }
+                                     ],
+                          "errors":  [
+
+                                     ],
+                          "backup_id":  "crossborder_src-20261208T073232Z"
+                      },
+    "post_backup_writes":  {
+                               "orders":  1,
+                               "products":  1,
+                               "total":  2
+                           },
+    "restore":  {
+                    "seconds":  4.56,
+                    "target_db":  "crossborder_src"
+                },
+    "pitr":  {
+                 "seconds":  1.09,
+                 "from_file":  "mysql-bin.000002",
+                 "from_pos":  157,
+                 "files":  [
+                               "mysql-bin.000002"
+                           ]
+             },
+    "app_connectivity":  {
+                             "ok":  true,
+                             "organizations":  2,
+                             "alembic_version":  "0015_llm_cost_ledger",
+                             "sample_suggestion":  "Drill suggestion: restock item 1001"
+                         },
+    "result":  "PASS"
+}
