@@ -8,6 +8,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.agent import router as agent_router
+from app.api.ai_provider import router as ai_provider_router
 from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.authz import router as authz_router
@@ -17,6 +19,8 @@ from app.api.health import router as health_router
 from app.api.identity import router as identity_router
 from app.api.inventory import router as inventory_router
 from app.api.oauth import router as oauth_router
+from app.api.operation_reports import router as operation_reports_router
+from app.api.operation_suggestions import router as operation_suggestions_router
 from app.api.orders import router as orders_router
 from app.api.organizations import router as organizations_router
 from app.api.pii import router as pii_router
@@ -71,6 +75,10 @@ app.include_router(oauth_router)
 app.include_router(sync_router)
 app.include_router(stats_router)
 app.include_router(pii_router)
+app.include_router(ai_provider_router)
+app.include_router(agent_router)
+app.include_router(operation_suggestions_router)
+app.include_router(operation_reports_router)
 
 
 @app.get("/", tags=["meta"])

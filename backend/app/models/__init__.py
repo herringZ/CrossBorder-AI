@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+from app.models.agent_runtime import AgentExecution, AgentMessage, AgentSession
 from app.models.agent_task import AgentTask
 from app.models.approval import ApprovalRequest
 from app.models.audit import AuditLog
@@ -25,6 +26,8 @@ from app.models.enums import (
     AccountStatus,
     AccountType,
     ActivationStatus,
+    AgentExecutionStatus,
+    AgentMessageRole,
     AgentTaskStatus,
     ApprovalStatus,
     AuditResult,
@@ -38,12 +41,17 @@ from app.models.enums import (
     MemberStatus,
     MembershipInviteStatus,
     OAuthStateStatus,
+    OperationSuggestionStatus,
     OrganizationStatus,
     PIIStatus,
     PairingCodeStatus,
     Platform,
+    ReportStatus,
+    ReportTrigger,
+    ReportType,
     ShopType,
     StoreStatus,
+    SuggestionPriority,
     SyncJobStatus,
     SyncJobType,
     SyncResource,
@@ -51,6 +59,8 @@ from app.models.enums import (
 from app.models.license import License, LicenseActivation
 from app.models.oauth import OAuthState
 from app.models.organization import Organization, OrganizationMember
+from app.models.operation_report import OperationReport, ReportSchedule
+from app.models.operation_suggestion import OperationSuggestion
 from app.models.pii import OrderBuyerPII
 from app.models.pii_dsr import PiiDsrRequest
 from app.models.platform import PlatformAccount, PlatformCredential
@@ -79,6 +89,12 @@ __all__ = [
     "CatalogInventory",
     "InventoryThreshold",
     "AgentTask",
+    "AgentSession",
+    "AgentMessage",
+    "AgentExecution",
+    "OperationSuggestion",
+    "OperationReport",
+    "ReportSchedule",
     "AuditLog",
     "ApprovalRequest",
     "OrderBuyerPII",
@@ -114,4 +130,11 @@ __all__ = [
     "ShopType",
     "DsrAction",
     "DsrStatus",
+    "AgentMessageRole",
+    "AgentExecutionStatus",
+    "OperationSuggestionStatus",
+    "SuggestionPriority",
+    "ReportType",
+    "ReportStatus",
+    "ReportTrigger",
 ]

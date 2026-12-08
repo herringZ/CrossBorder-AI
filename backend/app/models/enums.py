@@ -220,3 +220,89 @@ class MembershipInviteStatus(str, enum.Enum):
     ACCEPTED = "accepted"
     REVOKED = "revoked"
     EXPIRED = "expired"
+
+
+# --- P2.10-06 Agent Runtime：会话 / 消息 / 执行记录 ---
+
+
+class AgentMessageRole(str, enum.Enum):
+    """会话消息角色（user 提问 / assistant 回答 / system / tool 结果引用）。"""
+
+    USER = "user"
+    ASSISTANT = "assistant"
+    SYSTEM = "system"
+    TOOL = "tool"
+
+
+class AgentExecutionStatus(str, enum.Enum):
+    """一次 NL 查询执行的结果状态。
+
+    - SUCCESS：工具执行成功且 LLM 组织成功（或无需 LLM）。
+    - DEGRADED：工具成功但 LLM 不可用，仅返回后端数据（真实模型联调 = NOT VERIFIED）。
+    - REJECTED：参数越权/非法（如跨 org 店铺）被服务端拒绝，无数据返回。
+    - FAILED：工具执行失败（错误以安全 code 记录）。
+    """
+
+    SUCCESS = "success"
+    DEGRADED = "degraded"
+    REJECTED = "rejected"
+    FAILED = "failed"
+
+
+# --- P2.10-07 运营建议 / 待办 ---
+
+
+class OperationSuggestionStatus(str, enum.Enum):
+    """运营建议状态机（**只记录决策，绝不执行任何业务写操作**）。
+
+    PENDING -> ACCEPTED / DISMISSED
+    ACCEPTED -> COMPLETED / DISMISSED
+    DISMISSED / COMPLETED 为终态；允许 reopen 回到 PENDING（人工纠错）。
+    """
+
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    DISMISSED = "dismissed"
+    COMPLETED = "completed"
+
+
+class SuggestionPriority(str, enum.Enum):
+    """建议优先级（映射分析结论严重度）。"""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+# --- P2.10-08 定时日报 / 周报 ---
+
+
+class ReportType(str, enum.Enum):
+    DAILY = "daily"
+    WEEKLY = "weekly"
+
+
+class ReportStatus(str, enum.Enum):
+    """报告状态。
+
+    - PENDING：已登记待生成。
+    - GENERATING：生成中。
+    - READY：生成完成（含数据与结论）。
+    - FAILED：生成失败（error_code 记录，可重试）。
+    - STALE：**无成功同步/数据过期，报告标记过期，绝不伪造数据**。
+    """
+
+    PENDING = "pending"
+    GENERATING = "generating"
+    READY = "ready"
+    FAILED = "failed"
+    STALE = "stale"
+
+
+class ReportTrigger(str, enum.Enum):
+    """报告触发来源。"""
+
+    SCHEDULED = "scheduled"
+    MANUAL = "manual"
+    REGENERATE = "regenerate"

@@ -45,6 +45,11 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.run_due_syncs",
         "schedule": crontab(minute="*"),
     },
+    # P2.10-08：每 15 分钟扫描各租户报告调度（服务内按各自时区判断是否到点+本周期是否已生成）。
+    "operation-reports-scan": {
+        "task": "app.tasks.generate_scheduled_operation_reports",
+        "schedule": crontab(minute="*/15"),
+    },
 }
 
 
@@ -70,3 +75,4 @@ from app.tasks import pii_cleanup  # noqa: E402,F401
 from app.tasks import token_refresh  # noqa: E402,F401
 from app.tasks import catalog_sync  # noqa: E402,F401
 from app.tasks import sync_scheduler  # noqa: E402,F401
+from app.tasks import operation_reports  # noqa: E402,F401
