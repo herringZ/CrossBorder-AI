@@ -26,6 +26,7 @@ from app.ai.registry import ProviderRegistry, get_provider_registry, get_usage_l
 from app.ai.usage import UsageLedger
 from app.security.deps import get_tenant_context, require_role
 from app.security.tenant import TenantContext
+from app.services.rate_limit import ai_rate_limit
 
 router = APIRouter(prefix="/api/v1/ai", tags=["ai-provider"])
 
@@ -58,6 +59,8 @@ def test_provider(
     registry: ProviderRegistry = Depends(get_provider_registry),
 ) -> dict:
     """测试连接（只读探测；返回非敏感诊断，供应商错误不原样暴露）。"""
+    # P2.10-11：测试连接会触发一次真实上游 LLM 调用，按 org+user 限流（超限 429）。
+    ai_rate_limit(organization_id=ctx.organization_id, user_id=ctx.user_id, scope="ai_provider:test")
     provider = registry.peek(name)
     if provider is None:
         raise HTTPException(status_code=404, detail="provider 不存在")

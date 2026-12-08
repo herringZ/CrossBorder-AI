@@ -85,6 +85,12 @@ class LLMBudgetExceededError(LLMError):
     code = "budget_exceeded"
 
 
+class LLMInputTooLargeError(LLMError):
+    """输入（prompt）超过字符上限；调用被拒绝（防 prompt 膨胀/成本放大/超上下文）。"""
+
+    code = "input_too_large"
+
+
 __all__ = [
     "LLMError",
     "LLMConfigError",
@@ -96,4 +102,5 @@ __all__ = [
     "LLMUnavailableError",
     "LLMInvalidResponseError",
     "LLMBudgetExceededError",
+    "LLMInputTooLargeError",
 ]

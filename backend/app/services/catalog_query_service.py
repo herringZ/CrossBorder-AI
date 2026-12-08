@@ -110,6 +110,26 @@ def serialize_product_detail(item: ProductDetail) -> dict[str, Any]:
 
 def serialize_order_detail(item: OrderDetail) -> dict[str, Any]:
     addr = item.recipient_address
+    # P2.9 L-E 纵深防御：**读路径强制脱敏**，不信任上游 ``addr.masked`` 标志。
+    # 即使 Adapter 误返回明文（masked=False），只读 API/MCP 也只会暴露脱敏占位，避免明文 PII 经读路径泄漏。
+    if addr is None:
+        recipient_address = None
+    elif getattr(addr, "masked", False):
+        recipient_address = {
+            "name": addr.name,
+            "phone": addr.phone,
+            "full_address": addr.full_address,
+            "masked": True,
+        }
+    else:
+        from app.services.pii_service import mask_address, mask_name, mask_phone
+
+        recipient_address = {
+            "name": mask_name(addr.name),
+            "phone": mask_phone(addr.phone),
+            "full_address": mask_address(addr.full_address),
+            "masked": True,
+        }
     return {
         "order_sn": item.order_sn,
         "order_status": item.order_status,
@@ -129,14 +149,7 @@ def serialize_order_detail(item: OrderDetail) -> dict[str, Any]:
         ],
         "package_list": project_package_list(item.package_list),
         # 默认脱敏：masked=True 且字段为占位符；未获审批不会出现明文 PII。
-        "recipient_address": None
-        if addr is None
-        else {
-            "name": addr.name,
-            "phone": addr.phone,
-            "full_address": addr.full_address,
-            "masked": addr.masked,
-        },
+        "recipient_address": recipient_address,
     }
 
 

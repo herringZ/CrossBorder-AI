@@ -18,7 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.ai.client import LLMClient
@@ -27,8 +27,12 @@ from app.security.deps import get_tenant_context
 from app.security.tenant import TenantContext
 from app.services.agent_runtime import AgentRuntime, AgentSessionNotFound
 from app.services.agent_tools import ToolPermissionError, list_tools
+from app.services.rate_limit import ai_rate_limit
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agent-runtime"])
+
+#: Agent 单条消息字符上限（与 settings.agent_max_message_chars 双重校验）。
+AGENT_MAX_MESSAGE_CHARS = 4000
 
 
 def get_agent_llm_client() -> LLMClient | None:
@@ -47,7 +51,7 @@ class AgentSessionCreateIn(BaseModel):
 class AgentMessageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    content: str
+    content: str = Field(..., min_length=1, max_length=AGENT_MAX_MESSAGE_CHARS)
 
 
 @router.get("/tools")
@@ -130,6 +134,8 @@ def post_message(
     db: Session = Depends(get_db),
     llm_client: LLMClient | None = Depends(get_agent_llm_client),
 ) -> dict:
+    # P2.10-11：AI 端点频率限制（按 org+user；超限 429）。
+    ai_rate_limit(organization_id=ctx.organization_id, user_id=ctx.user_id, scope="agent")
     rt = AgentRuntime(db, ctx, llm_client=llm_client)
     try:
         return rt.handle(session_id, body.content)

@@ -101,6 +101,38 @@ def check_rate_limit(
 
 
 # --------------------------------------------------------------------------- #
+# P2.10-11 AI 端点频率限制（按 (org,user,scope) 计数，超限 429）
+# --------------------------------------------------------------------------- #
+def ai_rate_limit(
+    *,
+    organization_id: int,
+    user_id: int | None,
+    scope: str = "ai",
+    store: RateLimitStore | None = None,
+) -> None:
+    """AI 端点频率限制（Agent/分析/报告/建议生成）。
+
+    - 超限抛 ``RateLimitedError``（统一映射 HTTP 429）。
+    - 限流器故障 **fail-open**（放行）：限流是防护性而非安全前置条件，不因限流器
+      故障阻断合法只读分析；真正的强制边界是租户隔离/只读/预算上限。
+    - 计数键含 organization_id，天然按组织隔离，避免跨租户共享额度。
+    """
+    settings = get_settings()
+    limit = int(getattr(settings, "ai_rate_limit_per_window", 0) or 0)
+    window = int(getattr(settings, "ai_rate_limit_window_seconds", 60) or 60)
+    if limit <= 0:  # 0/负数 = 关闭限流
+        return
+    store = store or get_rate_limit_store()
+    key = f"ratelimit:ai:{scope}:{int(organization_id)}:{user_id}"
+    try:
+        count = store.incr(key, max(1, window))
+    except Exception:  # noqa: BLE001 - 限流器故障 fail-open
+        return
+    if count > limit:
+        raise RateLimitedError("AI 请求过于频繁，请稍后重试")
+
+
+# --------------------------------------------------------------------------- #
 # P2.8-01 Web 身份：登录/邀请/配对限流（fail-closed）
 # --------------------------------------------------------------------------- #
 def get_auth_rate_limit_store() -> RateLimitStore:

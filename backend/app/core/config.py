@@ -210,6 +210,16 @@ class Settings(BaseSettings):
     llm_providers: str | None = None
     # 生产环境是否允许 Mock（默认禁止，fail-closed）。
     llm_allow_mock_in_production: bool = False
+    # --- P2.10-11 AI 安全与数据保护（纵深加固）---
+    # 单次 LLM 调用输入字符上限（prompt 总字符数；超限 fail-closed，防 prompt 膨胀/成本放大/超上下文）。
+    llm_max_input_chars: int = 8000
+    # Agent 自然语言消息字符上限（API + runtime 双重校验；超限 400/422）。
+    agent_max_message_chars: int = 4000
+    # AI 端点（Agent/分析/报告/建议生成）按 (org,user) 频率限制；0/负数=关闭。
+    ai_rate_limit_per_window: int = 60
+    ai_rate_limit_window_seconds: int = 60
+    # 组织 LLM 累计成本告警阈值（美元；达到即发送结构化告警，不阻断）。None=不告警。
+    ai_org_cost_alert_usd: float | None = None
 
     @property
     def accepted_audiences(self) -> list[str] | None:

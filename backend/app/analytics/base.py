@@ -128,9 +128,18 @@ class BaseAnalysisService(ABC):
                 provider,
                 usage_ledger=get_usage_ledger(),
                 organization_id=self.context.organization_id,
+                # P2.10-11：按组织累计成本上限（超额即拒绝 LLM 调用，防成本失控）。
+                max_cost_usd_per_org=self._org_cost_cap(),
             ),
             warnings,
         )
+
+    @staticmethod
+    def _org_cost_cap() -> float | None:
+        from app.core.config import get_settings
+
+        cap = getattr(get_settings(), "llm_max_cost_usd_per_org", None)
+        return float(cap) if cap is not None else None
 
     # --- 组装 ---
     def _assemble(

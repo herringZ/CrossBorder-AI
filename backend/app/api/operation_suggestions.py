@@ -26,6 +26,7 @@ from app.services.operation_suggestions import (
     OperationSuggestionsService,
     SuggestionNotFound,
 )
+from app.services.rate_limit import ai_rate_limit
 
 router = APIRouter(prefix="/api/v1/operation-suggestions", tags=["operation-suggestions"])
 
@@ -100,6 +101,8 @@ def generate_suggestions(
     db: Session = Depends(get_db),
     llm_client: LLMClient | None = Depends(get_suggestions_llm_client),
 ) -> dict:
+    # P2.10-11：建议生成会触发 AI 分析，按 org+user 限流（超限 429）。
+    ai_rate_limit(organization_id=ctx.organization_id, user_id=ctx.user_id, scope="suggestions:generate")
     svc = OperationSuggestionsService(db, ctx)
     try:
         return svc.generate_from_analysis(

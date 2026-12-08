@@ -36,6 +36,7 @@ from app.security.deps import get_tenant_context
 from app.security.tenant import TenantContext
 from app.services.agent_tools import ToolPermissionError, validate_store
 from app.services.business_stats import BusinessStatsService
+from app.services.rate_limit import ai_rate_limit
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
 
@@ -100,6 +101,11 @@ def _analysis(
     llm_client: LLMClient | None,
 ) -> dict[str, Any]:
     _ensure_store_owned(db, ctx, store_id)
+    # P2.10-11：AI 分析端点频率限制（按 org+user；超限 429）。
+    ai_rate_limit(
+        organization_id=ctx.organization_id, user_id=ctx.user_id,
+        scope=f"analytics:{analysis_type}",
+    )
     return AnalysisService(db, ctx, llm_client=llm_client).analyze(analysis_type, store_id)
 
 

@@ -27,6 +27,7 @@ from app.services.operation_reports import (
     OperationReportError,
     OperationReportsService,
 )
+from app.services.rate_limit import ai_rate_limit
 
 router = APIRouter(prefix="/api/v1/operation-reports", tags=["operation-reports"])
 
@@ -105,6 +106,8 @@ def generate_report(
     db: Session = Depends(get_db),
     llm_client: LLMClient | None = Depends(get_reports_llm_client),
 ) -> dict:
+    # P2.10-11：报告生成触发 LLM 分析，按 org+user 限流（超限 429）。
+    ai_rate_limit(organization_id=ctx.organization_id, user_id=ctx.user_id, scope="reports:generate")
     svc = OperationReportsService(db, ctx, llm_client=llm_client)
     try:
         return svc.generate(body.report_type, body.store_id, force=body.force)
@@ -135,6 +138,8 @@ def regenerate_report(
     db: Session = Depends(get_db),
     llm_client: LLMClient | None = Depends(get_reports_llm_client),
 ) -> dict:
+    # P2.10-11：重新生成触发 LLM 分析，按 org+user 限流（超限 429）。
+    ai_rate_limit(organization_id=ctx.organization_id, user_id=ctx.user_id, scope="reports:regenerate")
     svc = OperationReportsService(db, ctx, llm_client=llm_client)
     try:
         return svc.regenerate(report_id)

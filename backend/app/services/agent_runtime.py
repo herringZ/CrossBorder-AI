@@ -25,6 +25,8 @@ from app.ai.client import LLMClient
 from app.ai.errors import LLMError
 from app.ai.types import ChatCompletionRequest, ChatMessage, ChatRole, ResponseFormat
 from app.analytics.schema import AIInsightPayload
+from app.core.alerting import emit_alert
+from app.core.config import get_settings
 from app.models.agent_runtime import AgentExecution, AgentMessage, AgentSession
 from app.models.enums import AgentExecutionStatus, AgentMessageRole
 from app.security.tenant import TenantContext
@@ -167,9 +169,20 @@ class AgentRuntime:
         message_text = (user_message or "").strip()
         if not message_text:
             raise ValueError("消息内容不能为空")
+        # 输入上限（防 prompt 膨胀 / 成本放大 / 超上下文；API 层亦设 max_length）。
+        max_chars = int(getattr(get_settings(), "agent_max_message_chars", 0) or 0)
+        if max_chars > 0 and len(message_text) > max_chars:
+            raise ValueError(f"消息过长（{len(message_text)} > {max_chars} 字符），请精简后重试")
 
         intent = classify(message_text)
         injection_hits = detect_injection(message_text)
+        if injection_hits:
+            emit_alert(
+                "prompt_injection_suspected",
+                severity="warning",
+                organization_id=self.context.organization_id,
+                detail={"count": len(injection_hits), "intent": intent.intent},
+            )
 
         # 用户消息先落库（审计）。
         user_msg = AgentMessage(
@@ -285,12 +298,16 @@ class AgentRuntime:
             return self._llm_client, []
         try:
             from app.ai.registry import get_provider_registry, get_usage_ledger
+            from app.core.config import get_settings
 
             provider = get_provider_registry().get()
+            cap = getattr(get_settings(), "llm_max_cost_usd_per_org", None)
             client = LLMClient(
                 provider,
                 usage_ledger=get_usage_ledger(),
                 organization_id=self.context.organization_id,
+                # P2.10-11：按组织累计成本上限（超额即拒绝 LLM 调用，防成本失控）。
+                max_cost_usd_per_org=float(cap) if cap is not None else None,
             )
             return client, []
         except Exception as exc:  # noqa: BLE001 - 任何不可用都降级
