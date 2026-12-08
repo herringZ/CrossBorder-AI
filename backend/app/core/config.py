@@ -220,6 +220,8 @@ class Settings(BaseSettings):
     ai_rate_limit_window_seconds: int = 60
     # 组织 LLM 累计成本告警阈值（美元；达到即发送结构化告警，不阻断）。None=不告警。
     ai_org_cost_alert_usd: float | None = None
+    # REV-AI-03：LLM Provider 为部署级全局配置；管理（test/enabled）仅平台管理员（逗号分隔 user_id）
+    ai_platform_admin_user_ids: str = ""
 
     @property
     def accepted_audiences(self) -> list[str] | None:

@@ -322,6 +322,11 @@ export default function AiChat() {
                           }}
                         >
                           <Typography.Paragraph style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{m.content}</Typography.Paragraph>
+                          {!mine && m.payload && (m.payload as any).verified === false && (
+                            <div style={{ marginTop: 6, color: '#b45309', fontSize: 12 }}>
+                              ⚠ AI 叙述含未验证数字，已降级为后端确定性摘要（以上为后端摘要，请以数据依据为准）。
+                            </div>
+                          )}
                           {!mine && m.payload && (
                             <div style={{ marginTop: 8 }}>
                               <ToolCallSummary

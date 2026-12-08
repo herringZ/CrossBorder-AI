@@ -361,9 +361,16 @@ class AgentRuntime:
             p for p in [parsed.summary, *(parsed.key_observations or []), *(parsed.risks or []), *(parsed.recommendations or [])] if p
         )
         verified, bad_numbers, guard = guard_narrative(narrative, data)
-        answer = narrative.strip() or backend_summary or "暂无可用数据。"
         result_warnings: list[str] = []
         result_limitations: list[str] = []
+        if not verified:
+            # REV-AI-01：未通过后端核对的 LLM 叙述不得作为主答案，降级为后端确定性摘要。
+            answer = backend_summary or "暂无可用数据（AI 叙述含未验证数字，已降级为后端摘要）。"
+            if not bad_numbers:
+                result_warnings.append("AI 叙述未通过后端数据核对，已降级为后端摘要（不采用 LLM 数字）。")
+            result_limitations.append("已降级为后端确定性摘要，请以 data 为准。")
+        else:
+            answer = narrative.strip() or backend_summary or "暂无可用数据。"
         if bad_numbers:
             result_warnings.append(
                 "AI 叙述出现无法在后端数据核对的数字，已标记为未验证（疑似编造）：" + ", ".join(bad_numbers)

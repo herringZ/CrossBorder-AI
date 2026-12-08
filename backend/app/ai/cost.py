@@ -12,10 +12,21 @@ from app.ai.types import LLMUsage
 
 
 def estimate_prompt_tokens(text: str | None) -> int:
-    """粗略 token 估算（约 4 字符/token，至少 1）。仅用于调用前预算预检。"""
+    """token 估算**上界**（用于调用前预算预检，避免低估导致绕过成本上限）。
+
+    - CJK（中/日/韩）字符近似 1 token/字符；
+    - 其余字符近似 1 token/3 字符（比 4 更保守，取上界）。
+    REV-AI-02：此前 ``len//4`` 对中文低估约 3-4 倍，中文 prompt 可击穿单次/组织成本上限。
+    """
     if not text:
         return 1
-    return max(1, len(text) // 4)
+    cjk = sum(
+        1
+        for ch in text
+        if "\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af"
+    )
+    other = len(text) - cjk
+    return max(1, cjk + other // 3)
 
 
 class CostEstimator:
