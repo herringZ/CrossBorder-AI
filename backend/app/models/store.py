@@ -1,9 +1,10 @@
 """Store：店铺（Shopee 等平台的店铺实体，租户级）。"""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, String, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -53,6 +54,17 @@ class Store(TenantMixin, AuditMixin, Base):
         default=StoreStatus.UNAUTHORIZED,
         server_default=StoreStatus.UNAUTHORIZED.value,
     )
+    # P2.13 店铺授权全貌（拿到店铺表即可看到授权方式/状态/过期；token 密文在 PlatformCredential）
+    auth_method: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="oauth", server_default="oauth"
+    )
+    auth_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="unauthorized", server_default="unauthorized"
+    )
+    token_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="missing", server_default="missing"
+    )
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     organization: Mapped["Organization"] = relationship(back_populates="stores")
     platform_accounts: Mapped[list["PlatformAccount"]] = relationship(

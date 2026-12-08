@@ -13,4 +13,9 @@ if BACKEND_ROOT not in sys.path:
 # 缺失会导致 TestClient 触发 lifespan 时拒绝启动。需要验证“缺失即失败”的测试可自行 delenv。
 os.environ.setdefault("PAIRING_CODE_PEPPER", "unit-test-pairing-code-pepper")
 os.environ.setdefault("DEVICE_CREDENTIAL_PEPPER", "unit-test-device-credential-pepper")
+# P2.13：为加密列提供确定性测试主密钥（避免依赖外部 .env）
+os.environ.setdefault(
+    "CREDENTIAL_ENCRYPTION_KEY",
+    "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=",
+)
 

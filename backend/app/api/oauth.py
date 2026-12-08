@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import datetime as _dt
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
@@ -416,6 +417,16 @@ def callback(
             scopes=granted_scopes,
         )
         _mark_store_authorized(db, ctx, store, shop_type, merchant_id)
+        # P2.13 回填店铺授权概要（拿到店铺表即可见授权方式/状态/过期；token 密文在 PlatformCredential）
+        store.auth_method = "oauth"
+        store.auth_status = "authorized"
+        store.token_status = "valid"
+        try:
+            _exp = getattr(pair, "access_expires_in", None)
+            if _exp:
+                store.token_expires_at = _dt.datetime.utcnow() + _dt.timedelta(seconds=int(_exp))
+        except Exception:  # noqa: BLE001
+            pass
         db.commit()
     except Exception as exc:  # noqa: BLE001 - 统一 502，避免泄露内部细节
         db.rollback()

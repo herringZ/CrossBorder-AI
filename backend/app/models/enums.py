@@ -70,6 +70,7 @@ class AccountStatus(str, enum.Enum):
 class CredentialType(str, enum.Enum):
     ACCESS_TOKEN = "access_token"
     REFRESH_TOKEN = "refresh_token"
+    API_KEY = "api_key"
 
 
 class OAuthStateStatus(str, enum.Enum):
