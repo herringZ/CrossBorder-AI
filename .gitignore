@@ -46,3 +46,8 @@ qa/evidence/*.sql
 qa/evidence/*.sql.gz
 qa/evidence/*.sql.*
 *.sql.gz
+
+# local dev sqlite databases (never commit)
+backend/dev.db
+backend/*.db
+*.sqlite3
