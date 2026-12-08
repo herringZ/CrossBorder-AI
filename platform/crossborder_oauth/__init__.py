@@ -16,8 +16,12 @@
 6. 平台 Token 服务端加密保存（不进日志/提示/MCP 响应）；
 7. Token 刷新与失败处理（refresh_token 轮换保存、指数退避、告警占位）。
 
-⚠️ 无真实 Shopee 授权，Code 兑换与刷新使用 **MockTokenExchanger**（明确 MOCK），
-   绝不发起真实网络请求、不伪造真实返回。
+Token 兑换（`TokenExchanger` 抽象）：
+- `MockShopeeTokenExchanger`：**仅测试/显式开发**（不联网、不伪造真实返回、`is_mock=True`）。
+- `RealShopeeTokenExchanger`（`real_exchange.py`）：真实 Shopee GetAccesstoken / RefreshAccessToken
+  适配器（官方协议；真实平台调用 = **NOT VERIFIED**，无凭证不联调）。
+- `build_token_exchanger`（`exchange_factory.py`）：**生产 fail-closed**——生产默认 live，缺配置报错，
+  禁止静默回退 Mock；Mock 仅测试/显式开发。
 """
 
 from __future__ import annotations
@@ -29,8 +33,13 @@ __all__ = [
     "TokenVault",
     "TokenRefresher",
     "OAuthCallbackHandler",
+    "TokenExchanger",
+    "TokenPair",
     "MockShopeeTokenExchanger",
+    "RealShopeeTokenExchanger",
+    "build_token_exchanger",
+    "TokenExchangerConfigError",
     "shopee_pkce_support",
 ]
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

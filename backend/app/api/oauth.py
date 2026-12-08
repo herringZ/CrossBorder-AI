@@ -3,16 +3,18 @@
 将既有 `platform/crossborder_oauth/**` 安全能力接入 FastAPI：
 - ``GET /api/v1/oauth/authorize``：生成一次性 state（绑定 user+org，**只存 Hash**），返回
   ``{authorize_url, state}``——**不返回任何 Token**。
-- ``GET /api/v1/oauth/callback``：校验 state（一次性/未过期/绑定一致）→ Mock code exchange
-  → 用 P2.6-002-03 ``PlatformCredentialService`` **加密保存 Token** → 绑定/更新 Store →
-  返回 ``{store_id, status}``。
+- ``GET /api/v1/oauth/callback``：构造 TokenExchanger（生产真实 Adapter / 非生产 Mock）→ 校验 state
+  （一次性/未过期/绑定一致）→ code 一次性 → code exchange → 用 P2.6-002-03
+  ``PlatformCredentialService`` **加密保存 Token** → 绑定/更新 Store → 返回 ``{store_id, status, mock}``。
 - ``GET /api/v1/oauth/status``：授权过程状态。
 
 安全/合规（对应契约 §0/§4/§7）：
 - 回调域名白名单校验；state/code 防重放（复用 crossborder_oauth）。
 - 任何响应/日志**不含明文 Token/Secret**；错误信息不泄露内部细节。
-- **真实 Shopee OAuth = NOT VERIFIED**：code exchange 使用 ``MockShopeeTokenExchanger``（不联网、
-  不伪造真实返回）；响应带 ``"mock": true`` 明示。
+- **生产 fail-closed**：回调按环境构造真实 ``RealShopeeTokenExchanger``；缺 ``SHOPEE_PARTNER_ID`` /
+  ``SHOPEE_PARTNER_KEY`` 或环境非法 → **503**（绝不静默回退 Mock）。非生产默认 Mock 并带
+  ``"mock": true`` 明示。
+- 真实 Shopee OAuth = **NOT VERIFIED**（无凭证不联调；adapter 已按官方协议实现）。
 """
 from __future__ import annotations
 
@@ -58,7 +60,10 @@ from crossborder_oauth.errors import (  # noqa: E402
     StateExpiredError,
     TokenExchangeError,
 )
-from crossborder_oauth.exchange import MockShopeeTokenExchanger  # noqa: E402
+from crossborder_oauth.exchange_factory import (  # noqa: E402
+    TokenExchangerConfigError,
+    build_token_exchanger,
+)
 from crossborder_oauth.redirect import validate_redirect_uri  # noqa: E402
 from crossborder_oauth.state import OAuthStateService, build_authorize_url, hash_state  # noqa: E402
 
@@ -70,6 +75,17 @@ _CODE_STORE = InMemoryCodeConsumptionStore()
 
 def _config() -> OAuthSecurityConfig:
     return OAuthSecurityConfig.from_env()
+
+
+def _build_exchanger():
+    """构造 TokenExchanger（Mock/Live 由环境与设置决定；生产 fail-closed）。
+
+    - 非生产且未显式配置：默认 Mock（NOT VERIFIED，仅测试/显式开发）。
+    - 生产：默认真实 Adapter；缺 ``SHOPEE_PARTNER_ID`` / ``SHOPEE_PARTNER_KEY`` 或环境非法
+      直接抛 ``TokenExchangerConfigError``（**绝不静默回退 Mock**）。
+    测试可 monkeypatch 本函数注入受控 exchanger。
+    """
+    return build_token_exchanger()
 
 
 def _binding(ctx: TenantContext) -> str:
@@ -204,12 +220,23 @@ def callback(
     code: str,
     state: str,
     shop_id: str | None = None,
+    main_account_id: str | None = None,
     redirect_uri: str | None = None,
     ctx: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ) -> dict:
-    """OAuth 回调：校验 state → Mock 兑换 → 加密保存 Token → 绑定/更新 Store。"""
+    """OAuth 回调：校验 state → 兑换 code（真实 Adapter/Mock）→ 加密保存 Token → 绑定/更新 Store。
+
+    **生产 fail-closed**：兑换器构造失败（缺配置/环境非法）→ 503，绝不回退 Mock；
+    在消费 state / code 之前完成构造，避免误配置烧毁一次性 state/code。
+    """
     config = _config()
+
+    # 0) 构造兑换器（生产 fail-closed；缺配置直接 503，绝不静默回退 Mock）
+    try:
+        exchanger = _build_exchanger()
+    except TokenExchangerConfigError:
+        return _err(503, "exchange_not_configured", "真实平台 OAuth 未配置或配置不完整（fail-closed）")
 
     # 回调域名白名单（若显式提供 redirect_uri 则校验；授权时已校验绑定的 redirect）
     if redirect_uri is not None:
@@ -237,11 +264,15 @@ def callback(
     if not _CODE_STORE.try_consume(hash_code(code)):
         return _err(409, "code_replayed", "authorization code 已被使用")
 
-    # Mock 兑换（NOT VERIFIED，不联网、不伪造真实返回）
-    exchanger = MockShopeeTokenExchanger()
+    # 兑换 code（真实 Adapter 联网；非生产默认 Mock = NOT VERIFIED）
     try:
-        pair = exchanger.exchange_code(code, redirect_uri or record.redirect_uri or "")
-    except TokenExchangeError as exc:  # 下游错误 -> 502，不泄露细节
+        pair = exchanger.exchange_code(
+            code,
+            redirect_uri or record.redirect_uri or "",
+            shop_id=shop_id,
+            main_account_id=main_account_id,
+        )
+    except TokenExchangeError as exc:  # 下游错误 -> 502，不泄露细节/不泄露 token
         return _err(502, "exchange_failed", f"code 兑换失败: {type(exc).__name__}")
 
     resolved_shop_id = shop_id or pair.external_account_id
@@ -270,7 +301,7 @@ def callback(
     return {
         "store_id": store.id,
         "status": store.status.value if hasattr(store.status, "value") else str(store.status),
-        "mock": True,  # 明示 Mock，非真联调
+        "mock": bool(getattr(exchanger, "is_mock", False)),  # 真实接入为 False；Mock 明示 True
     }
 
 
