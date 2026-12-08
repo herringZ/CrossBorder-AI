@@ -72,12 +72,17 @@ class StoreAccessService:
         app_cred = PlatformApplicationCredentialService(self.db, self.ctx).masked_view(
             store.platform
         )
-        access_ok = any(
-            x["credential_type"] == CredentialType.ACCESS_TOKEN.value
+        has_direct_cred = any(
+            x["credential_type"] in (CredentialType.ACCESS_TOKEN.value, CredentialType.API_KEY.value)
             and x["status"] == "connected"
             for x in credentials
         )
-        usable = bool(app_cred.get("configured")) and store.auth_status == "authorized" and access_ok
+        if store.auth_method == "oauth":
+            # OAuth 方式需要平台应用凭证(签名) + 有效 access_token
+            usable = bool(app_cred.get("configured")) and store.auth_status == "authorized" and has_direct_cred
+        else:
+            # access_token / api_key 直填方式只需本店有效凭证
+            usable = store.auth_status == "authorized" and has_direct_cred
 
         return {
             "store": {

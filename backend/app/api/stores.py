@@ -7,12 +7,18 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.models.enums import ShopType
 from app.models.store import Store
-from app.security.deps import get_tenant_context
+from app.security.deps import get_tenant_context, require_role
 from app.security.tenant import TenantContext
+from app.services.store_onboarding_service import (
+    StoreOnboardingError,
+    StoreOnboardingService,
+)
 from app.services.store_service import StoreService
 
 router = APIRouter(prefix="/api/v1/stores", tags=["stores"])
@@ -55,3 +61,47 @@ def get_store(
     if store is None:
         raise HTTPException(status_code=404, detail="店铺不存在")
     return _serialize(store)
+
+
+class StoreCreateIn(BaseModel):
+    """新增店铺：平台下拉 + 授权方式(access_token/api_key) + 授权凭证（加密入库）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platform: str = "shopee"
+    name: str
+    external_store_id: str
+    region: str | None = None
+    shop_type: str = "unknown"
+    credential_type: str = "access_token"  # access_token | api_key
+    credential: str
+    refresh_token: str | None = None
+    scopes: str | None = None
+
+
+@router.post("", status_code=201)
+def create_store(
+    body: StoreCreateIn,
+    ctx: TenantContext = Depends(require_role("owner", "admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """新增真实店铺：按平台适配校验/封装，建店铺+账号+加密凭证（按店铺隔离）。"""
+    try:
+        shop_type = ShopType(str(body.shop_type).strip().lower())
+    except ValueError:
+        shop_type = ShopType.UNKNOWN
+    try:
+        return StoreOnboardingService(db, ctx).onboard(
+            platform=body.platform,
+            name=body.name,
+            external_store_id=body.external_store_id,
+            region=body.region,
+            shop_type=shop_type,
+            credential_type=body.credential_type,
+            credential=body.credential,
+            refresh_token=body.refresh_token,
+            scopes=body.scopes,
+        )
+    except StoreOnboardingError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))

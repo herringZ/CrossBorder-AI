@@ -170,6 +170,22 @@ class PlatformCredentialService:
                     cred.scopes = scopes
         self.session.flush()
 
+    def save_credential(
+        self,
+        account_id: int,
+        credential_type: CredentialType,
+        value: str,
+        *,
+        expires_at: datetime | None = None,
+        scopes: str | None = None,
+    ) -> None:
+        """通用凭证写入（access_token / refresh_token / api_key），加密入库；可带 scopes。"""
+        self._upsert(account_id, credential_type, value, expires_at)
+        if scopes is not None:
+            cred = self.repo.get_by_account_type(account_id, credential_type)
+            if cred is not None:
+                cred.scopes = scopes
+
     def get_plaintext_internal(self, account_id: int, credential_type: CredentialType) -> str | None:
         """读取明文 token：**仅供服务端内部使用（如刷新），禁止日志/响应/DTO 外传**。
 

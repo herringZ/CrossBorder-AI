@@ -94,11 +94,25 @@ export async function listStores(ctx: ApiContext): Promise<WorkbenchStore[]> {
 /** Mock 模式新增店铺（本地内存）。Live 模式真实后端通过 OAuth 授权创建，不支持直连新增。 */
 export async function createStoreMock(ctx: ApiContext, values: StoreFormValues): Promise<WorkbenchStore> {
   if (ctx.dataSource === 'live') {
-    throw new ApiError(
-      501,
-      '真实后端不提供“直接新增店铺”接口：店铺需通过 Shopee OAuth 授权接入（见“发起授权接入”）。',
-      'not_implemented',
-    );
+    const res: any = await httpPost(ctx, '/api/v1/stores', {
+      platform: String(values.platform || 'shopee').toLowerCase(),
+      name: values.name,
+      external_store_id: values.external_store_id,
+      region: values.region || null,
+      shop_type: values.shop_type || 'unknown',
+      credential_type: (values as any).credential_type || 'access_token',
+      credential: values.credential || '',
+    });
+    return {
+      id: res.store_id,
+      platform: values.platform,
+      name: values.name,
+      external_store_id: values.external_store_id,
+      region: values.region || '',
+      shop_type: values.shop_type || 'unknown',
+      status: 'authorized',
+      last_sync_at: null,
+    } as unknown as WorkbenchStore;
   }
   const list = mockStoresByOrg[ctx.orgRef] || (mockStoresByOrg[ctx.orgRef] = []);
   const nextId = Math.max(0, ...list.map((s) => s.id)) + 1;

@@ -2,7 +2,6 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import AppLayout from './layouts/AppLayout';
 import Overview from './pages/Overview';
 import Stores from './pages/Stores';
-import PlatformCredentials from './pages/PlatformCredentials';
 import Products from './pages/Products';
 import Orders from './pages/Orders';
 import Inventory from './pages/Inventory';
@@ -58,7 +57,6 @@ export default function App() {
         <Route path="ai/suggestions" element={<AiSuggestions />} />
         <Route path="ai/reports" element={<AiReports />} />
         <Route path="stores" element={<Stores />} />
-        <Route path="platform-credentials" element={<PlatformCredentials />} />
         <Route path="products" element={<Products />} />
         <Route path="orders" element={<Orders />} />
         <Route path="inventory" element={<Inventory />} />

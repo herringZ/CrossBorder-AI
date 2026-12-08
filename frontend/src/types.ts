@@ -178,6 +178,7 @@ export interface StoreFormValues {
   region: string;
   /** 凭证仅用于安全输入 -> 提交到后端加密保存；绝不持久化到前端 */
   credential?: string;
+  credential_type?: string;
 }
 
 /** 凭证安全视图（GET /stores/{id}/credentials） */

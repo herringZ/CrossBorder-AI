@@ -40,7 +40,7 @@ class PlatformAccount(TenantMixin, AuditMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     store_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("stores.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -84,7 +84,7 @@ class PlatformCredential(TenantMixin, AuditMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     platform_account_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("platform_accounts.id", ondelete="CASCADE"),

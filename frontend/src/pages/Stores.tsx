@@ -319,7 +319,7 @@ export default function Stores() {
         <Input maxLength={60} placeholder="例如：SG 旗舰店" />
       </Form.Item>
       <Form.Item label="平台" name="platform" initialValue="Shopee" rules={[{ required: true }]}>
-        <Select options={[{ value: 'Shopee', label: 'Shopee' }]} disabled />
+        <Select options={[{ value: 'Shopee', label: 'Shopee' }]} />
       </Form.Item>
       <Form.Item label="店铺类型" name="shop_type" rules={[{ required: true }]}>
         <Radio.Group>
@@ -333,7 +333,13 @@ export default function Stores() {
       <Form.Item label="站点 / 区域" name="region" rules={[{ required: true, message: '请输入站点' }]}>
         <Input placeholder="例如：SG" maxLength={8} />
       </Form.Item>
-    </Form>
+              <Form.Item label="授权方式" name="credential_type" initialValue="access_token">
+            <Select options={[{ value: 'access_token', label: '授权码 / Access Token' }, { value: 'api_key', label: 'API Key' }]} />
+          </Form.Item>
+          <Form.Item label="授权凭证（加密入库，仅提交后端）" name="credential" rules={[{ required: true, message: '请输入授权码 / API Key' }]}>
+            <Input.Password placeholder="粘贴 access_token 或 api_key" autoComplete="off" />
+          </Form.Item>
+          </Form>
   );
 
   return (

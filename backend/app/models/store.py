@@ -8,6 +8,7 @@ from sqlalchemy import BigInteger, DateTime, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.db.types import BigIntPK
 from app.models.enums import Platform, ShopType, StoreStatus, sa_enum
 from app.models.mixins import AuditMixin, TenantMixin
 
@@ -27,7 +28,7 @@ class Store(TenantMixin, AuditMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     platform: Mapped[Platform] = mapped_column(
         sa_enum(Platform),
         nullable=False,
