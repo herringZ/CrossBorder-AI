@@ -336,7 +336,7 @@ export default function Stores() {
               <Form.Item label="授权方式" name="credential_type" initialValue="access_token">
             <Select options={[{ value: 'access_token', label: '授权码 / Access Token' }, { value: 'api_key', label: 'API Key' }]} />
           </Form.Item>
-          <Form.Item label="授权凭证（加密入库，仅提交后端）" name="credential" rules={[{ required: true, message: '请输入授权码 / API Key' }]}>
+          <Form.Item label="授权凭证（加密入库，仅提交后端）" name="credential">
             <Input.Password placeholder="粘贴 access_token 或 api_key" autoComplete="off" />
           </Form.Item>
           </Form>
@@ -396,54 +396,30 @@ export default function Stores() {
         )}
       </Card>
 
-      {/* 新增店铺：Live=OAuth 授权接入；Mock=表单创建 */}
+      {/* 新增店铺：填平台 + 授权凭证直接建店；也可选用 OAuth 授权接入 */}
       <Modal
         open={createOpen}
-        title={isLive ? '授权接入店铺（Shopee OAuth）' : '新增店铺（Mock）'}
+        title="新增店铺"
         onCancel={() => setCreateOpen(false)}
-        footer={
-          isLive
-            ? [
-                <Button key="close" onClick={() => setCreateOpen(false)}>
-                  关闭
-                </Button>,
-                <Button key="oauth" type="primary" icon={<LinkOutlined />} loading={oauthLoading} onClick={onStartOauth}>
-                  发起授权接入
-                </Button>,
-              ]
-            : [
-                <Button key="cancel" onClick={() => setCreateOpen(false)}>
-                  取消
-                </Button>,
-                <Button key="ok" type="primary" loading={saving} onClick={() => form.submit()}>
-                  创建
-                </Button>,
-              ]
-        }
+        footer={[
+          <Button key="cancel" onClick={() => setCreateOpen(false)}>取消</Button>,
+          <Button key="oauth" icon={<LinkOutlined />} loading={oauthLoading} onClick={onStartOauth}>或：Shopee OAuth 授权接入</Button>,
+          <Button key="ok" type="primary" loading={saving} onClick={() => form.submit()}>创建</Button>,
+        ]}
       >
-        {isLive ? (
-          <div>
-            <Alert
-              type="info"
-              showIcon
-              style={{ marginBottom: 12 }}
-              message="真实后端通过 Shopee OAuth 授权创建店铺"
-              description="点击“发起授权接入”生成一次性授权链接（state 绑定当前用户/组织）；在浏览器完成 Shopee 授权后，店铺由服务端回调写入。真实 Shopee 联调依赖外部 Partner 凭证。"
-            />
-            {oauthUrl ? (
-              <Typography.Paragraph copyable={{ text: oauthUrl }} style={{ wordBreak: 'break-all' }}>
-                <a href={oauthUrl} target="_blank" rel="noreferrer">
-                  {oauthUrl}
-                </a>
-              </Typography.Paragraph>
-            ) : (
-              <Typography.Text type="secondary">尚未生成授权链接。</Typography.Text>
-            )}
-            <Alert style={{ marginTop: 12 }} type="warning" showIcon message="注意" description="若后端未配置 Partner ID / 回调白名单，将显式返回错误（不会伪造成功）。" />
-          </div>
-        ) : (
-          storeForm
-        )}
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="填平台 + 授权凭证（access_token / api_key）即可建店，凭证加密入库（按店铺隔离）。"
+          description="不同平台按各自方式校验（后端封装）。真实平台连通性验证需有效凭证+网络，当前 NOT_VERIFIED。也可点“或：Shopee OAuth 授权接入”走 OAuth。"
+        />
+        {storeForm}
+        {oauthUrl ? (
+          <Typography.Paragraph copyable={{ text: oauthUrl }} style={{ wordBreak: 'break-all', marginTop: 12 }}>
+            <a href={oauthUrl} target="_blank" rel="noreferrer">{oauthUrl}</a>
+          </Typography.Paragraph>
+        ) : null}
       </Modal>
 
       {/* 编辑店铺（仅 Mock） */}
