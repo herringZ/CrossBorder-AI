@@ -1,0 +1,231 @@
+# CrossBorder AI — 生产部署编排（docker compose）
+# ---------------------------------------------------------------------------
+# 一键部署：docker compose -f docker-compose.prod.yml --env-file env.production up -d --build
+# 说明：
+#  - 只读业务系统；不含任何演示/种子数据。
+#  - 所有密钥经 env 文件注入；缺失时 ${VAR:?} 使编排层直接失败（fail-closed），不静默降级。
+#  - MySQL/Redis 仅在内部数据网络，宿主机仅绑定 127.0.0.1 便于运维；对外仅 nginx。
+#  - backend/worker/beat/migrate 共用同一后端镜像；migrate 一次性执行 alembic upgrade head。
+#  - 每个服务：非 root、healthcheck、restart=unless-stopped、资源限制、日志轮转。
+
+x-backend-build: &backend-build
+  context: ./backend
+  dockerfile: ../scripts/deploy/backend.Dockerfile
+
+x-backend-env: &backend-env
+  APP_ENV: production
+  DATABASE_URL: mysql+pymysql://${MYSQL_USER:-crossborder}:${MYSQL_PASSWORD:?MYSQL_PASSWORD required}@mysql:3306/${MYSQL_DATABASE:-crossborder}?charset=utf8mb4
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/0
+  CELERY_RESULT_BACKEND: redis://redis:6379/1
+  FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+  CREDENTIAL_ENCRYPTION_KEY: ${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY required}
+  LICENSE_CODE_PEPPER: ${LICENSE_CODE_PEPPER:?LICENSE_CODE_PEPPER required}
+  AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET required}
+  PAIRING_CODE_PEPPER: ${PAIRING_CODE_PEPPER:?PAIRING_CODE_PEPPER required}
+  DEVICE_CREDENTIAL_PEPPER: ${DEVICE_CREDENTIAL_PEPPER:?DEVICE_CREDENTIAL_PEPPER required}
+  AUTH_JWT_ALGORITHM: HS256
+  AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-crossborder-ai}
+  AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-web,mcp-backend}
+  SECURITY_CONFIG_STRICT: "true"
+  # 生产强制分布式后端（redis）
+  AUTH_RATE_LIMIT_BACKEND: redis
+  SYNC_LOCK_BACKEND: redis
+  TOKEN_REVOCATION_BACKEND: redis
+  LLM_QUOTA_BACKEND: redis
+  SYNC_LOCK_TTL_SECONDS: ${SYNC_LOCK_TTL_SECONDS:-600}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS required}
+  # 真实平台 / 模型（按需注入；缺省则不启用）
+  SHOPEE_CLIENT_MODE: ${SHOPEE_CLIENT_MODE:-live}
+  SHOPEE_PARTNER_ID: ${SHOPEE_PARTNER_ID:-}
+  SHOPEE_PARTNER_KEY: ${SHOPEE_PARTNER_KEY:-}
+  SHOPEE_API_ENVIRONMENT: ${SHOPEE_API_ENVIRONMENT:-production}
+  SHOPEE_REGION: ${SHOPEE_REGION:-}
+  LLM_ENABLED: ${LLM_ENABLED:-true}
+  LLM_PROVIDER_TYPE: ${LLM_PROVIDER_TYPE:-deepseek}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-crossborder}
+      MYSQL_USER: ${MYSQL_USER:-crossborder}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD required}
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks: [cb_data]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources: { limits: { cpus: "1.00", memory: 512M } }
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks: [cb_data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources: { limits: { cpus: "0.50", memory: 256M } }
+    logging: *logging
+
+  migrate:
+    build: *backend-build
+    image: crossborder-backend:${IMAGE_TAG:-latest}
+    restart: "no"
+    environment: { <<: *backend-env }
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [cb_data]
+    deploy:
+      resources: { limits: { cpus: "0.50", memory: 256M } }
+    logging: *logging
+
+  backend:
+    build: *backend-build
+    image: crossborder-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: { <<: *backend-env }
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "${FORWARDED_ALLOW_IPS:-*}"]
+    networks: [cb_edge, cb_data]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources: { limits: { cpus: "1.00", memory: 512M } }
+    logging: *logging
+
+  worker:
+    build: *backend-build
+    image: crossborder-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: { <<: *backend-env }
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    command: ["celery", "-A", "app.celery_app.celery_app", "worker", "--loglevel=info", "--concurrency=${CELERY_CONCURRENCY:-4}"]
+    networks: [cb_edge, cb_data]
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.celery_app.celery_app inspect ping --timeout 8 >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 15s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources: { limits: { cpus: "1.00", memory: 512M } }
+    logging: *logging
+
+  beat:
+    build: *backend-build
+    image: crossborder-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: { <<: *backend-env }
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+      worker: { condition: service_started }
+    command: ["celery", "-A", "app.celery_app.celery_app", "beat", "--loglevel=info", "--pidfile=/tmp/celerybeat.pid", "--schedule=/tmp/celerybeat-schedule"]
+    networks: [cb_edge, cb_data]
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/celerybeat.pid && kill -0 \"$(cat /tmp/celerybeat.pid)\" 2>/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources: { limits: { cpus: "0.50", memory: 256M } }
+    logging: *logging
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../scripts/deploy/frontend.Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    image: crossborder-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:8080"
+    networks: [cb_edge]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources: { limits: { cpus: "0.50", memory: 128M } }
+    logging: *logging
+
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    image: crossborder-nginx:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${NGINX_HTTP_PORT:-8080}:8080"
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_started }
+    networks: [cb_edge]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources: { limits: { cpus: "0.50", memory: 128M } }
+    logging: *logging
+
+networks:
+  cb_edge:
+    driver: bridge
+  cb_data:
+    driver: bridge
+    internal: true
+
+volumes:
+  mysql_data:
+  redis_data:
