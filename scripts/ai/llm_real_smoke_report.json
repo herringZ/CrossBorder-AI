@@ -1,0 +1,421 @@
+{
+  "report": "P2.11-04 REAL_LLM_VALIDATION",
+  "generated_at": "2026-12-08T07:18:01.521182+00:00",
+  "config": {
+    "provider_type": "deepseek",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "has_api_key": false,
+    "api_key_source": "none",
+    "api_key_masked": "***"
+  },
+  "mock": {
+    "provider_name": "mock",
+    "provider_type": "mock",
+    "authority": "mock",
+    "real_llm_status": "NOT_VERIFIED",
+    "data_source": "local_mirror",
+    "generated_at": "2026-12-08T07:18:00.677052+00:00",
+    "counts": {
+      "pass": 7,
+      "fail": 0,
+      "not_verified": 0,
+      "skip": 0,
+      "error": 0,
+      "total": 7
+    },
+    "cases": [
+      {
+        "name": "connection",
+        "category": "connectivity",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "test_connection ok=True error_code=None mock=True",
+        "evidence": {
+          "ok": true,
+          "error_code": null,
+          "mock": true
+        }
+      },
+      {
+        "name": "simple_chat",
+        "category": "inference",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "content_len=13 model=mock-model",
+        "evidence": {
+          "content_len": 13,
+          "model": "mock-model"
+        }
+      },
+      {
+        "name": "structured_json",
+        "category": "inference",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "structured 已解析为对象",
+        "evidence": {
+          "structured_type": "dict"
+        }
+      },
+      {
+        "name": "business_analysis_local_mirror",
+        "category": "business_analysis",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "结构化业务分析(商品/订单/库存)已生成",
+        "evidence": {
+          "data_source": "local_mirror",
+          "verified": true,
+          "guard": {
+            "checked": true,
+            "fabricated_numbers": [],
+            "allowed_number_count": 15,
+            "policy": "叙述中的数字必须能在后端 metrics 中找到，否则判为疑似编造"
+          },
+          "is_mock": true,
+          "warnings": [],
+          "limitations": [
+            "AI 使用 MockProvider（离线确定性），真实模型联调 = NOT VERIFIED。"
+          ]
+        }
+      },
+      {
+        "name": "business_stats_summary_local_mirror",
+        "category": "business_summary",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "业务统计摘要(确定性+LLM结构化)已生成",
+        "evidence": {
+          "data_source": "local_mirror",
+          "backend_summary_len": 186,
+          "structured": true
+        }
+      },
+      {
+        "name": "usage_capture",
+        "category": "usage",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "calls=4 total_tokens=492 cost_usd=0.0",
+        "evidence": {
+          "calls": 4,
+          "total_tokens": 492,
+          "cost_usd": 0.0
+        }
+      },
+      {
+        "name": "cost_estimate",
+        "category": "cost",
+        "authority": "local",
+        "status": "pass",
+        "detail": "estimate=0.0 expected=0.0",
+        "evidence": {
+          "estimate_usd": 0.0,
+          "expected_usd": 0.0,
+          "input_cost_per_1k_usd": 0.0,
+          "output_cost_per_1k_usd": 0.0
+        }
+      }
+    ],
+    "limitations": [
+      "MockProvider 为离线确定性实现（无网络/无凭证）；仅验证调用链与解析，不代表真实模型行为。",
+      "真实模型联调 = NOT VERIFIED（未发生真实上游调用）。"
+    ]
+  },
+  "offline_fake": {
+    "provider_name": "offline-fake",
+    "provider_type": "openai_compatible",
+    "authority": "fake_transport",
+    "real_llm_status": "NOT_VERIFIED",
+    "data_source": "local_mirror",
+    "generated_at": "2026-12-08T07:18:00.679346+00:00",
+    "counts": {
+      "pass": 17,
+      "fail": 0,
+      "not_verified": 0,
+      "skip": 0,
+      "error": 0,
+      "total": 17
+    },
+    "cases": [
+      {
+        "name": "connection",
+        "category": "connectivity",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "test_connection ok=True error_code=None mock=False",
+        "evidence": {
+          "ok": true,
+          "error_code": null,
+          "mock": false
+        }
+      },
+      {
+        "name": "simple_chat",
+        "category": "inference",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "content_len=21 model=fake-model",
+        "evidence": {
+          "content_len": 21,
+          "model": "fake-model"
+        }
+      },
+      {
+        "name": "structured_json",
+        "category": "inference",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "structured 已解析为对象",
+        "evidence": {
+          "structured_type": "dict"
+        }
+      },
+      {
+        "name": "business_analysis_local_mirror",
+        "category": "business_analysis",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "结构化业务分析(商品/订单/库存)已生成",
+        "evidence": {
+          "data_source": "local_mirror",
+          "verified": true,
+          "guard": {
+            "checked": true,
+            "fabricated_numbers": [],
+            "allowed_number_count": 15,
+            "policy": "叙述中的数字必须能在后端 metrics 中找到，否则判为疑似编造"
+          },
+          "is_mock": false,
+          "warnings": [],
+          "limitations": []
+        }
+      },
+      {
+        "name": "business_stats_summary_local_mirror",
+        "category": "business_summary",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "业务统计摘要(确定性+LLM结构化)已生成",
+        "evidence": {
+          "data_source": "local_mirror",
+          "backend_summary_len": 186,
+          "structured": true
+        }
+      },
+      {
+        "name": "usage_capture",
+        "category": "usage",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "calls=4 total_tokens=80 cost_usd=0.0",
+        "evidence": {
+          "calls": 4,
+          "total_tokens": 80,
+          "cost_usd": 0.0
+        }
+      },
+      {
+        "name": "cost_estimate",
+        "category": "cost",
+        "authority": "local",
+        "status": "pass",
+        "detail": "estimate=0.0 expected=0.0",
+        "evidence": {
+          "estimate_usd": 0.0,
+          "expected_usd": 0.0,
+          "input_cost_per_1k_usd": 0.0,
+          "output_cost_per_1k_usd": 0.0
+        }
+      },
+      {
+        "name": "overlong_input",
+        "category": "guardrail",
+        "authority": "local",
+        "status": "pass",
+        "detail": "超长输入被拒绝 code=input_too_large，provider 调用 0 次",
+        "evidence": {
+          "max_input_chars": 8000,
+          "provider_calls": 0
+        }
+      },
+      {
+        "name": "org_quota",
+        "category": "guardrail",
+        "authority": "local",
+        "status": "pass",
+        "detail": "组织累计成本超限被拒绝 code=budget_exceeded",
+        "evidence": {
+          "code": "budget_exceeded"
+        }
+      },
+      {
+        "name": "timeout",
+        "category": "resilience",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "超时映射为 LLMTimeoutError code=timeout，尝试 2 次（含1次重试）",
+        "evidence": {
+          "attempts": 2
+        }
+      },
+      {
+        "name": "auth_401_403",
+        "category": "resilience",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "401/403 均映射为 authentication_error 且不重试、不回显供应商原文",
+        "evidence": {
+          "http_401": {
+            "code": "authentication_error",
+            "attempts": 1,
+            "leaked": false
+          },
+          "http_403": {
+            "code": "authentication_error",
+            "attempts": 1,
+            "leaked": false
+          }
+        }
+      },
+      {
+        "name": "rate_limit_429",
+        "category": "resilience",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "429 映射为 rate_limited code=rate_limited，尝试 2 次",
+        "evidence": {
+          "attempts": 2
+        }
+      },
+      {
+        "name": "upstream_5xx",
+        "category": "resilience",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "5xx 映射为 upstream_error http_status=503，body 未回显=True",
+        "evidence": {
+          "http_status": 503,
+          "leaked": false,
+          "attempts": 2
+        }
+      },
+      {
+        "name": "invalid_json",
+        "category": "resilience",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "非法 JSON 映射为 invalid_response code=invalid_json",
+        "evidence": {
+          "code": "invalid_json"
+        }
+      },
+      {
+        "name": "retry_then_success",
+        "category": "resilience",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "首次500重试后成功，调用 2 次",
+        "evidence": {
+          "attempts": 2,
+          "content": "ok-after-retry"
+        }
+      },
+      {
+        "name": "degradation_fallback",
+        "category": "resilience",
+        "authority": "mock",
+        "status": "pass",
+        "detail": "LLM 失败时降级为仅返回后端指标/规则结论（未使用 LLM 叙述）",
+        "evidence": {
+          "insight_is_none": true,
+          "warnings": [
+            "AI 洞察不可用（upstream_error）：已降级为仅返回后端指标与规则结论，未使用 LLM 叙述。"
+          ]
+        }
+      },
+      {
+        "name": "log_redaction",
+        "category": "security",
+        "authority": "fake_transport",
+        "status": "pass",
+        "detail": "调用日志中未出现 API Key 明文",
+        "evidence": {
+          "log_lines": 1,
+          "api_key_leaked": false
+        }
+      }
+    ],
+    "limitations": [
+      "本报告全部使用 ScriptedTransport/MockProvider：验证协议/重试/错误分类/护栏/降级/脱敏，非真实上游推理。",
+      "真实模型联调（真实 DeepSeek/OpenAI 调用）= NOT VERIFIED；需真实 API Key + 网络。",
+      "业务分析/统计摘要使用本地镜像快照（data_source=local_mirror），非真实平台直连数据。"
+    ]
+  },
+  "real": {
+    "provider_name": "p2.11-smoke",
+    "provider_type": "deepseek",
+    "authority": "real",
+    "real_llm_status": "NOT_VERIFIED",
+    "data_source": "local_mirror",
+    "generated_at": "2026-12-08T07:18:00.679346+00:00",
+    "counts": {
+      "pass": 2,
+      "fail": 0,
+      "not_verified": 1,
+      "skip": 0,
+      "error": 0,
+      "total": 3
+    },
+    "cases": [
+      {
+        "name": "real_llm_call",
+        "category": "provider",
+        "authority": "real",
+        "status": "not_verified",
+        "detail": "无 API Key / 未配置真实凭证：真实模型联调 = NOT VERIFIED（不发起请求、不伪造 PASS）。",
+        "evidence": {}
+      },
+      {
+        "name": "overlong_input",
+        "category": "guardrail",
+        "authority": "local",
+        "status": "pass",
+        "detail": "超长输入被拒绝 code=input_too_large，provider 调用 0 次",
+        "evidence": {
+          "max_input_chars": 8000,
+          "provider_calls": 0
+        }
+      },
+      {
+        "name": "org_quota",
+        "category": "guardrail",
+        "authority": "local",
+        "status": "pass",
+        "detail": "组织累计成本超限被拒绝 code=budget_exceeded",
+        "evidence": {
+          "code": "budget_exceeded"
+        }
+      }
+    ],
+    "limitations": [
+      "无真实 API Key：真实模型联调 = NOT VERIFIED。",
+      "真实上游的错误诱导（强制超时/429/5xx）不在生产端点执行；如需可用脚本化 transport 复现（见 run_fake_error_cases）。",
+      "业务分析/统计摘要使用本地镜像快照（data_source=local_mirror），真实平台数据核验另见同步任务。"
+    ]
+  },
+  "real_llm_status": "NOT_VERIFIED",
+  "live_probe": {
+    "attempted": true,
+    "url": "https://api.deepseek.com/v1/chat/completions",
+    "reachable": true,
+    "http_status": 401,
+    "classification": "endpoint_reachable_auth_rejected"
+  },
+  "notes": [
+    "REAL=真实上游；FAKE_TRANSPORT=脚本化假传输；MOCK=离线确定性；LOCAL=本地护栏。",
+    "业务分析/统计摘要使用本地镜像数据（data_source=local_mirror），非真实平台直连。",
+    "无真实 API Key/网络时 REAL_LLM=NOT_VERIFIED，绝不伪造 PASS。"
+  ]
+}
