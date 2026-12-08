@@ -36,6 +36,8 @@ DEVICE_SECRET_MULTI = "p27-dev-M-0123456789abcdefghijABCDEFGHIJ"
 # TASK-06 integration fixtures (isolated Org C keeps A/B data pristine):
 DEVICE_SECRET_C = "p27-dev-C-0123456789abcdefghijABCDEFGHIJ"          # org C owner, store with empty scopes
 DEVICE_SECRET_DISABLED = "p27-dev-D-0123456789abcdefghijABCDEFGHIJ"   # user with DISABLED membership
+# TASK-06 acceptance: expired device credential (Token 失效 -> device_expired at the MCP identity boundary).
+DEVICE_SECRET_EXPIRED = "p27-dev-X-0123456789abcdefghijABCDEFGHIJ"    # org A owner, expires_at in the past
 
 
 def _bootstrap_env(secret: str) -> None:
@@ -217,6 +219,13 @@ def main() -> None:
                        credential_hash=hmac_sha256_hex(DEVICE_SECRET_DISABLED, DEVICE_PEPPER),
                        credential_version=1, status=DeviceStatus.ACTIVE,
                        expires_at=now + timedelta(days=90)),
+                # TASK-06 acceptance: expired device (status ACTIVE but expires_at in the past ->
+                # check_device_usable raises DeviceExpired -> MCP returns device_expired, fail-closed).
+                Device(id=508, user_id=USER_A, organization_id=ORG_A, device_ref="dev_test_expired",
+                       device_name="Expired DSH", platform=DevicePlatform.DSH,
+                       credential_hash=hmac_sha256_hex(DEVICE_SECRET_EXPIRED, DEVICE_PEPPER),
+                       credential_version=1, status=DeviceStatus.ACTIVE,
+                       expires_at=now - timedelta(days=1)),
             ]
         )
         s.commit()
