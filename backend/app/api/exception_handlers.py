@@ -82,6 +82,12 @@ def _adapter_error_response(exc: ShopeeAdapterError) -> JSONResponse:
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    # P2.11-07：本函数是 main.py 启动期唯一接收 app 的既有关口；在此装配可观测性
+    # （HTTP 指标/请求上下文中间件 + Celery 指标接线），避免改动 main.py。
+    from app.core.observability import install_observability
+
+    install_observability(app)
+
     @app.exception_handler(AuthenticationError)
     async def _handle_authentication(
         request: Request, exc: AuthenticationError

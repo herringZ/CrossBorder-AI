@@ -352,8 +352,38 @@ class AgentRuntime:
             response = client.chat(request, organization_id=self.context.organization_id)
         except LLMError as exc:
             code = getattr(exc, "code", "llm_error")
+            try:  # P2.11-07：记录 LLM 失败指标（provider 状态/失败率）
+                from app.core import metrics as _metrics_mod
+
+                _metrics_mod.record_llm_call(
+                    provider=getattr(getattr(client, "provider", None), "name", "unknown"),
+                    model=getattr(request, "model", None) or "default",
+                    status="failure",
+                    error_code=code,
+                )
+            except Exception:  # noqa: BLE001 - 指标旁路
+                pass
             empty["warnings"] = [f"AI 组织不可用（{code}）：已降级为后端确定性摘要，未使用 LLM 叙述。"]
             return empty
+
+        # P2.11-07：记录 LLM 成功调用指标（量/延迟/token/成本/用量来源）。
+        try:
+            from app.core import metrics as _metrics_mod
+
+            _usage = getattr(response, "usage", None)
+            _meta = getattr(response, "meta", None) or {}
+            _metrics_mod.record_llm_call(
+                provider=getattr(getattr(client, "provider", None), "name", "unknown"),
+                model=getattr(response, "model", None) or "unknown",
+                status="success",
+                latency_ms=float(getattr(response, "latency_ms", 0.0) or 0.0),
+                prompt_tokens=int(getattr(_usage, "prompt_tokens", 0) or 0),
+                completion_tokens=int(getattr(_usage, "completion_tokens", 0) or 0),
+                cost_usd=float(_meta.get("cost_usd", 0.0) or 0.0),
+                usage_source=str(_meta.get("usage_source", "provider") or "provider"),
+            )
+        except Exception:  # noqa: BLE001 - 指标旁路
+            pass
 
         structured = response.structured
         try:

@@ -223,6 +223,41 @@ class Settings(BaseSettings):
     # REV-AI-03：LLM Provider 为部署级全局配置；管理（test/enabled）仅平台管理员（逗号分隔 user_id）
     ai_platform_admin_user_ids: str = ""
 
+    # --- P2.11-07 可观测性：结构化日志 / 指标 / 健康检查 / 告警 ---
+    # 日志格式：text（默认，兼容既有）| json（单行 JSON 结构化，含 request_id/trace/org/...）。
+    log_format: str = "text"
+    # 显式日志级别；None 时由 main.py 按 DEBUG 开关决定。
+    log_level: str | None = None
+    # 指标端点开关（关闭时 /metrics 返回 404）。
+    metrics_enabled: bool = True
+    # 采集业务同步新鲜度指标（/metrics?business=1 时按需查库；默认不在每次抓取时查库）。
+    metrics_collect_business: bool = False
+    # 告警渠道（逗号分隔）：log | webhook | none。默认仅落地结构化日志（security.alert）。
+    alert_channels: str = "log"
+    # Webhook 告警通道（channel 含 webhook 时使用）。
+    alert_webhook_url: str | None = None
+    alert_webhook_timeout_seconds: float = 2.0
+    # 告警阈值：HTTP 5xx 比例（0-1）与最小样本数；达到即告警。
+    alert_http_5xx_rate_threshold: float = 0.05
+    alert_http_5xx_rate_min_requests: int = 20
+    # Celery 队列积压阈值（单队列长度）与长任务阈值（秒）。
+    alert_celery_queue_backlog_threshold: int = 100
+    alert_celery_long_task_seconds: int = 300
+    # Worker 心跳 / Beat 心跳：Beat 通过 Redis 心跳键探测；超过阈值未刷新即判定缺失。
+    alert_worker_missing_enabled: bool = True
+    alert_beat_missing_seconds: int = 300
+    beat_heartbeat_key: str = "cb:beat:heartbeat"
+    beat_heartbeat_ttl_seconds: int = 300
+    # 同步失败阈值（失败任务数达到即告警）与同步新鲜度告警阈值（秒）。
+    alert_sync_failure_threshold: int = 1
+    alert_sync_staleness_seconds: int = 21600
+    # LLM 失败率（0-1）与最小样本数；配额拒绝数阈值。
+    alert_llm_failure_rate_threshold: float = 0.2
+    alert_llm_failure_min_requests: int = 5
+    alert_llm_quota_denied_threshold: int = 1
+    # 备份失败告警开关。
+    alert_backup_failure_enabled: bool = True
+
     @property
     def accepted_audiences(self) -> list[str] | None:
         """JWT 校验允许的受众集合（逗号分隔）；空表示不校验（向后兼容）。"""
