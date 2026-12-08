@@ -113,6 +113,45 @@ def _build_exchanger():
     return build_token_exchanger()
 
 
+def _resolve_app_credentials(db: Session, ctx: TenantContext):
+    """P2.13 凭证产品化：从数据库解析本组织的应用凭证 (partner_id, partner_key)。
+
+    未配置 -> None（由调用方回退到环境变量，保持既有行为）。
+    """
+    try:
+        from app.services.platform_app_credential_service import (
+            PlatformApplicationCredentialService as _PAC,
+        )
+
+        return _PAC(db, ctx).resolve()
+    except Exception:  # noqa: BLE001 - 解析失败视为未配置，回退环境
+        return None
+
+
+def _build_exchanger_for_org(db: Session, ctx: TenantContext):
+    """优先使用数据库产品化的应用凭证构造真实兑换器；未配置则回退到环境（既有行为）。
+
+    生产 fail-closed 语义沿用 ``build_token_exchanger``。
+    """
+    creds = _resolve_app_credentials(db, ctx)
+    if creds and creds[0] and creds[1]:
+        from crossborder_oauth.exchange_factory import (
+            TokenExchangerConfigError as _CfgErr,
+        )
+        from crossborder_oauth.real_exchange import RealShopeeTokenExchanger
+
+        try:
+            from app.adapters.platforms.shopee.factory import build_live_config
+
+            api_config = build_live_config(get_settings())
+        except Exception as exc:  # noqa: BLE001 - 配置不完整 -> fail-closed
+            raise _CfgErr(f"应用凭证已配置但 API 环境不完整: {type(exc).__name__}") from exc
+        return RealShopeeTokenExchanger(
+            partner_id=creds[0], partner_key=creds[1], api_config=api_config
+        )
+    return _build_exchanger()
+
+
 def _binding(ctx: TenantContext) -> str:
     """state 绑定的会话标识：绑定 user + org（服务端派生，非客户端传入）。"""
     return f"user:{ctx.user_id}:org:{ctx.organization_id}"
@@ -253,7 +292,8 @@ def authorize(
         return _err(400, "missing_redirect_uri", "缺少回调地址或未配置默认回调")
 
     settings = get_settings()
-    partner_id_raw = settings.shopee_partner_id
+    app_cred = _resolve_app_credentials(db, ctx)
+    partner_id_raw = app_cred[0] if (app_cred and app_cred[0]) else settings.shopee_partner_id
     if not partner_id_raw:
         return _err(400, "config_missing", "平台 Partner ID 未配置")
     try:
@@ -306,7 +346,7 @@ def callback(
 
     # 0) 构造兑换器（生产 fail-closed；缺配置直接 503，绝不静默回退 Mock）
     try:
-        exchanger = _build_exchanger()
+        exchanger = _build_exchanger_for_org(db, ctx)
     except TokenExchangerConfigError:
         return _err(503, "exchange_not_configured", "真实平台 OAuth 未配置或配置不完整（fail-closed）")
 

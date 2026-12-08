@@ -78,6 +78,12 @@ class OAuthStateStatus(str, enum.Enum):
     EXPIRED = "expired"
 
 
+class AppCredentialMode(str, enum.Enum):
+    """平台应用凭证模式（P2.13 凭证产品化）。"""
+    PLATFORM_MANAGED = "platform_managed"
+    ORGANIZATION_MANAGED = "organization_managed"
+
+
 class LicenseStatus(str, enum.Enum):
     ACTIVE = "active"
     EXPIRED = "expired"

@@ -12,10 +12,11 @@ from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Unique
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.db.types import EncryptedString
+from app.db.types import BigIntPK, EncryptedString
 from app.models.enums import (
     AccountStatus,
     AccountType,
+    AppCredentialMode,
     CredentialType,
     Platform,
     sa_enum,
@@ -111,4 +112,43 @@ class PlatformCredential(TenantMixin, AuditMixin, Base):
 
     platform_account: Mapped["PlatformAccount"] = relationship(
         back_populates="credentials"
+    )
+
+
+class PlatformApplicationCredential(TenantMixin, AuditMixin, Base):
+    """平台应用凭证（Partner/App ID + 加密 App Secret），P2.13 凭证产品化。
+
+    与 ``PlatformCredential``（店铺授权 access/refresh token）语义不同：本表为**应用级**凭证，
+    按 ``(organization_id, platform)`` 唯一；``mode`` 区分 PLATFORM_MANAGED / ORGANIZATION_MANAGED。
+    ``app_secret`` 使用 EncryptedString 加密入库；API 仅返回掩码，绝不返回明文。
+    """
+
+    __tablename__ = "platform_application_credentials"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "platform", name="uq_platform_app_cred_org_platform"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    platform: Mapped[Platform] = mapped_column(
+        sa_enum(Platform),
+        nullable=False,
+        default=Platform.SHOPEE,
+        server_default=Platform.SHOPEE.value,
+    )
+    mode: Mapped[AppCredentialMode] = mapped_column(
+        sa_enum(AppCredentialMode),
+        nullable=False,
+        default=AppCredentialMode.PLATFORM_MANAGED,
+        server_default=AppCredentialMode.PLATFORM_MANAGED.value,
+    )
+    partner_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    app_secret: Mapped[str] = mapped_column(EncryptedString(), nullable=False)
+    encryption_key_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1
+    )
+    oauth_callback_uri: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active", server_default="active"
     )

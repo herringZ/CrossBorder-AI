@@ -29,6 +29,7 @@ from app.api.health import router as health_router
 from app.api.identity import router as identity_router
 from app.api.inventory import router as inventory_router
 from app.api.oauth import router as oauth_router
+from app.api.platform_app_credentials import router as platform_app_credentials_router
 from app.api.operation_reports import router as operation_reports_router
 from app.api.operation_suggestions import router as operation_suggestions_router
 from app.api.orders import router as orders_router
@@ -103,6 +104,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     application.include_router(stores_router)
     application.include_router(store_lifecycle_router)
     application.include_router(credentials_router)
+    application.include_router(platform_app_credentials_router)
     application.include_router(products_router)
     application.include_router(orders_router)
     application.include_router(inventory_router)
