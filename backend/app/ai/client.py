@@ -5,12 +5,18 @@
 - ``LLMClient``：横切关注点——启用/可用校验、**成本上限预检（fail-fast）**、
   **失败/成功均记录 usage 与延迟**（供按组织统计与审计）。
 
+P2.11-03 增强（可选，不改变既有调用契约）：
+- 注入 ``cost_ledger`` 时，在调用前做**Redis 原子配额预检/占用**（reserve），
+  成功后 **settle**（预占->真实成本）、失败 **rollback**；并落 **MySQL 持久化台账**（request_id 防重复计费）。
+- 区分 **Provider 真实 usage**（provider）/本地估算（estimated）/无用量（none）。
+
 不编造指标：本层仅原样记录 provider 返回的 usage/内容，不做业务计算。
 """
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+import uuid
+from typing import TYPE_CHECKING, Callable
 
 from app.ai.config import LLMProviderConfig
 from app.ai.cost import BudgetGuard, CostEstimator, estimate_prompt_tokens
@@ -25,6 +31,21 @@ from app.ai.types import ChatCompletionRequest, ChatCompletionResponse, LLMUsage
 from app.ai.usage import UsageLedger
 from app.core.alerting import emit_alert
 
+if TYPE_CHECKING:  # pragma: no cover - 仅类型提示，避免运行时强依赖
+    from app.ai.cost_ledger import CostLedger, Reservation
+
+
+def detect_usage_source(response: ChatCompletionResponse, provider_type: str) -> str:
+    """判定用量来源：provider（真实 usage）| estimated（本地估算）| none（无用量）。"""
+    meta = response.meta or {}
+    explicit = meta.get("usage_source")
+    if explicit:
+        return str(explicit)
+    tokens = int(getattr(response.usage, "total_tokens", 0) or 0)
+    if meta.get("mock") or provider_type == "mock":
+        return "estimated" if tokens > 0 else "none"
+    return "provider" if tokens > 0 else "none"
+
 
 class LLMClient:
     """面向业务层的 LLM 调用入口。"""
@@ -36,19 +57,23 @@ class LLMClient:
         usage_ledger: UsageLedger | None = None,
         organization_id: int | None = None,
         max_cost_usd_per_org: float | None = None,
+        cost_ledger: "CostLedger | None" = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.provider = provider
         self.ledger = usage_ledger or UsageLedger()
         self.organization_id = organization_id
         self.max_cost_usd_per_org = max_cost_usd_per_org
+        self.cost_ledger = cost_ledger
         self._clock = clock
 
     @property
     def config(self) -> LLMProviderConfig:
         return self.provider.config
 
-    def _precheck_budget(self, request: ChatCompletionRequest, org_id: int | None) -> None:
+    def _precheck_budget(
+        self, request: ChatCompletionRequest, org_id: int | None
+    ) -> float:
         cfg = self.config
         # 输入上限（prompt 总字符数；防止 prompt 膨胀 / 成本放大 / 超上下文）。
         from app.core.config import get_settings
@@ -77,6 +102,7 @@ class LLMClient:
         if self.max_cost_usd_per_org is not None and org_id is not None:
             used = float(self.ledger.summary(org_id)["cost_usd"])
             BudgetGuard(self.max_cost_usd_per_org, scope="organization").check(used + bound)
+        return float(bound)
 
     def chat(
         self,
@@ -84,6 +110,7 @@ class LLMClient:
         *,
         organization_id: int | None = None,
         model: str | None = None,
+        request_id: str | None = None,
     ) -> ChatCompletionResponse:
         org_id = organization_id if organization_id is not None else self.organization_id
         if not self.provider.is_available():
@@ -93,7 +120,7 @@ class LLMClient:
                 code="unavailable",
             )
         try:
-            self._precheck_budget(request, org_id)
+            bound = self._precheck_budget(request, org_id)
         except LLMInputTooLargeError as exc:
             emit_alert(
                 "llm_input_too_large",
@@ -111,6 +138,24 @@ class LLMClient:
             )
             raise
 
+        # --- P2.11-03：Redis 原子配额预检/占用（可选）---
+        reservation: "Reservation | None" = None
+        if self.cost_ledger is not None and org_id is not None:
+            rid = request_id or f"llm_{uuid.uuid4().hex}"
+            reservation = self.cost_ledger.reserve(org_id, rid, est_cost_usd=bound)
+            if not reservation.allowed:
+                emit_alert(
+                    "llm_cost_quota_exceeded",
+                    severity="warning",
+                    organization_id=org_id,
+                    detail={"provider": self.provider.name, "reason": reservation.reason},
+                )
+                raise LLMBudgetExceededError(
+                    "组织 LLM 成本配额已用尽（" + str(reservation.reason) + "）；调用被拒绝",
+                    provider=self.provider.name,
+                    code="quota_exceeded",
+                )
+
         cost_before = self._org_cost(org_id)
 
         started = self._clock()
@@ -119,6 +164,14 @@ class LLMClient:
         except LLMError as exc:
             latency_ms = round((self._clock() - started) * 1000.0, 3)
             code = getattr(exc, "code", "error")
+            if reservation is not None:
+                self.cost_ledger.rollback(  # type: ignore[union-attr]
+                    reservation,
+                    provider=self.provider.name,
+                    model=model or request.model or self.config.model or "unknown",
+                    latency_ms=latency_ms,
+                    error_code=code,
+                )
             if code in ("authentication_error", "rate_limited"):
                 emit_alert(
                     f"llm_{code}",
@@ -136,6 +189,7 @@ class LLMClient:
                 status="error",
                 error_code=code,
                 request_id=None,
+                usage_source="none",
             )
             raise
 
@@ -145,6 +199,21 @@ class LLMClient:
             self.config.input_cost_per_1k_usd,
             self.config.output_cost_per_1k_usd,
         )
+        usage_source = detect_usage_source(response, self.provider.provider_type)
+        # --- P2.11-03：结算（预占 -> 真实成本）+ 持久化台账（request_id 防重复计费）---
+        if reservation is not None:
+            self.cost_ledger.settle(  # type: ignore[union-attr]
+                reservation,
+                actual_cost_usd=cost,
+                provider=self.provider.name,
+                model=response.model,
+                prompt_tokens=response.usage.prompt_tokens,
+                completion_tokens=response.usage.completion_tokens,
+                total_tokens=response.usage.total_tokens,
+                usage_source=usage_source,
+                latency_ms=latency_ms,
+                status="success",
+            )
         self.ledger.record(
             organization_id=org_id,
             provider=self.provider.name,
@@ -155,11 +224,13 @@ class LLMClient:
             status="success",
             error_code=None,
             request_id=response.request_id,
+            usage_source=usage_source,
         )
         # 实际单次成本兜底校验（一般最坏上界已覆盖）
         BudgetGuard(self.config.max_cost_usd_per_request, scope="request").check(cost)
         self._maybe_alert_org_cost(org_id, cost_before)
         response.meta.setdefault("cost_usd", cost)
+        response.meta.setdefault("usage_source", usage_source)
         return response
 
     def _org_cost(self, org_id: int | None) -> float | None:
@@ -201,4 +272,4 @@ class LLMClient:
             )
 
 
-__all__ = ["LLMClient"]
+__all__ = ["LLMClient", "detect_usage_source"]

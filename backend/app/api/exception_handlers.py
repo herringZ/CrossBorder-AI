@@ -39,7 +39,7 @@ from app.security.identity_errors import IdentityError
 from app.security.membership import OrganizationNotFoundError
 from app.security.tenant import TenantAccessError
 from app.services.approval_service import InvalidApprovalTransition
-from app.services.rate_limit import RateLimitedError
+from app.services.rate_limit import RateLimitedError, RateLimitUnavailableError
 from app.services.shopee_biz_access import (
     BizCredentialUnavailable,
     BizResourceNotFound,
@@ -150,9 +150,24 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def _handle_rate_limited(
         request: Request, exc: RateLimitedError
     ) -> JSONResponse:
+        # P2.11-02：429 + Retry-After（客户端退避提示）；附带 limit 便于客户端自节流。
+        headers: dict[str, str] = {}
+        if getattr(exc, "retry_after", None) is not None:
+            headers["Retry-After"] = str(max(0, int(exc.retry_after)))
+        content: dict = {"detail": str(exc) or "请求过于频繁", "code": "rate_limited"}
+        if getattr(exc, "limit", None) is not None:
+            content["limit"] = int(exc.limit)
+        return JSONResponse(status_code=429, content=content, headers=headers or None)
+
+    @app.exception_handler(RateLimitUnavailableError)
+    async def _handle_rate_limit_unavailable(
+        request: Request, exc: RateLimitUnavailableError
+    ) -> JSONResponse:
+        # 敏感端 / 生产：限流器不可用即拒绝（fail-closed，禁静默退化）。
         return JSONResponse(
-            status_code=429,
-            content={"detail": str(exc) or "请求过于频繁", "code": "rate_limited"},
+            status_code=503,
+            content={"detail": str(exc) or "限流服务不可用", "code": "rate_limit_unavailable"},
+            headers={"Retry-After": "5"},
         )
 
     # --- P2.7-001 多租户身份专用错误（契约 §9.4）---

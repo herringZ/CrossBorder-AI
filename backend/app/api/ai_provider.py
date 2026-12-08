@@ -20,10 +20,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
 
 from app.ai.errors import LLMError, LLMUnavailableError
 from app.ai.registry import ProviderRegistry, get_provider_registry, get_usage_ledger
 from app.ai.usage import UsageLedger
+from app.db.session import get_db
 from app.security.deps import get_tenant_context, require_role
 from app.security.tenant import TenantContext
 from app.services.rate_limit import ai_rate_limit
@@ -112,6 +114,58 @@ def get_usage(
     """当前组织 LLM 用量与成本估算（按 provider 细分）。"""
     summary = ledger.summary(ctx.organization_id)
     return {"organization_id": ctx.organization_id, **summary}
+
+
+@router.get("/usage/ledger")
+def get_ledger_usage(
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    """P2.11-03：组织 LLM 成本**持久化台账**（MySQL ``llm_usage_ledger``）聚合（权威账本）。
+
+    与内存 ``/usage`` 的区别：本端点从 MySQL 台账聚合（跨进程/跨实例一致），
+    并区分 ``usage_source``（provider 真实 usage / estimated / none）。
+    """
+    from app.ai.cost_ledger import CostLedger, InMemoryQuotaStore
+
+    ledger = CostLedger(db, quota_store=InMemoryQuotaStore(), autocommit=False)
+    try:
+        summary = ledger.summary(ctx.organization_id)
+    except Exception as exc:  # noqa: BLE001 - 表未迁移等场景给出可诊断信息（不 500）
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ledger_unavailable", "reason": type(exc).__name__},
+        ) from exc
+    return {"organization_id": ctx.organization_id, "source": "mysql_ledger", **summary}
+
+
+@router.get("/quota")
+def get_quota(
+    ctx: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+) -> dict:
+    """P2.11-03：组织 LLM 日/月成本配额实时占用（Redis 原子配额）。
+
+    未启用台账（``LLM_COST_LEDGER_ENABLED`` 未设置）时返回 ``enabled=false``，
+    ``realtime`` 标注为 NOT VERIFIED（无 Redis 环境无法真跑）。
+    """
+    from app.ai.cost_ledger import build_cost_ledger
+
+    ledger = build_cost_ledger(db, autocommit=False)
+    if ledger is None:
+        return {
+            "organization_id": ctx.organization_id,
+            "enabled": False,
+            "note": "LLM_COST_LEDGER_ENABLED 未启用；无 Redis 时实时配额 NOT VERIFIED",
+        }
+    try:
+        status = ledger.quota_status(ctx.organization_id)
+    except Exception as exc:  # noqa: BLE001 - Redis 不可用等
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "quota_unavailable", "reason": type(exc).__name__},
+        ) from exc
+    return {"organization_id": ctx.organization_id, "enabled": True, **status.to_dict()}
 
 
 __all__ = ["router"]

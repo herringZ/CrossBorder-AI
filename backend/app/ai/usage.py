@@ -84,6 +84,7 @@ class UsageLedger:
         status: str = "success",
         error_code: str | None = None,
         request_id: str | None = None,
+        usage_source: str = "provider",
     ) -> LLMUsageRecord:
         usage = usage or LLMUsage()
         record = LLMUsageRecord(
@@ -98,6 +99,7 @@ class UsageLedger:
             status=status,
             error_code=error_code,
             request_id=request_id,
+            usage_source=usage_source,
         )
         self.store.add(record)
         return record

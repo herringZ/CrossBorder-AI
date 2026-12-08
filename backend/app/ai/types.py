@@ -133,6 +133,8 @@ class LLMUsageRecord(BaseModel):
     status: str = "success"  # success | error
     error_code: str | None = None
     request_id: str | None = None
+    # P2.11-03：用量来源区分（provider=供应商真实 usage / estimated=估算 / none=无用量）。
+    usage_source: str = "provider"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

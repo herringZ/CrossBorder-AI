@@ -302,12 +302,21 @@ class AgentRuntime:
 
             provider = get_provider_registry().get()
             cap = getattr(get_settings(), "llm_max_cost_usd_per_org", None)
+            # P2.11-03：若启用组织级成本台账，则注入（Redis 原子配额 + MySQL 持久化台账，request_id 防重复计费）。
+            cost_ledger = None
+            try:
+                from app.ai.cost_ledger import build_cost_ledger
+
+                cost_ledger = build_cost_ledger(self.session, autocommit=False)
+            except Exception:  # noqa: BLE001 - 台账不可用不阻断 AI 主流程（旧内存台账照常）
+                cost_ledger = None
             client = LLMClient(
                 provider,
                 usage_ledger=get_usage_ledger(),
                 organization_id=self.context.organization_id,
                 # P2.10-11：按组织累计成本上限（超额即拒绝 LLM 调用，防成本失控）。
                 max_cost_usd_per_org=float(cap) if cap is not None else None,
+                cost_ledger=cost_ledger,
             )
             return client, []
         except Exception as exc:  # noqa: BLE001 - 任何不可用都降级
