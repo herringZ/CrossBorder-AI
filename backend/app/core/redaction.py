@@ -53,6 +53,8 @@ def known_secret_values(settings: Settings | None = None) -> list[str]:
         # P2.9-05 L1：新增 Secret 纳入脱敏白名单（身份令牌 pepper / Shopee 平台应用 key）。
         "auth_token_pepper",
         "shopee_partner_key",
+        # P2.10-01：LLM API Key（绝不进日志/Prompt/MCP）。
+        "llm_api_key",
     ):
         value = getattr(settings, field, None)
         if value:

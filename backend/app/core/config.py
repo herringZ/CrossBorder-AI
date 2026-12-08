@@ -182,6 +182,35 @@ class Settings(BaseSettings):
     # 邀请/刷新/重置令牌的 HMAC pepper；缺省回退 DEVICE_CREDENTIAL_PEPPER（启动期必填）。
     auth_token_pepper: str | None = Field(default=None, repr=False)
 
+    # --- P2.10-01 统一 LLM Provider 抽象层 ---
+    # 全局 AI 开关（默认关闭；关闭时 AI 调用 fail-closed，不影响既有只读业务）。
+    llm_enabled: bool = False
+    # 默认 provider 名称与类型：openai_compatible | deepseek | custom | mock（默认 mock，生产禁 mock）。
+    llm_default_provider_name: str = "default"
+    llm_provider_type: str = "mock"
+    # endpoint / 模型名**全部由配置提供，代码不写死**（如 OpenAI=https://api.openai.com/v1, DeepSeek=https://api.deepseek.com/v1）。
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    # API Key（明文仅内存；repr=False 防日志泄漏；生产由密钥管理系统注入，缺失 fail-closed）。
+    llm_api_key: str | None = Field(default=None, repr=False)
+    # 调用参数（超时/最大 token/温度/重试上限/退避/结构化格式）。
+    llm_timeout_seconds: float = 30.0
+    llm_max_tokens: int = 1024
+    llm_temperature: float = 0.2
+    llm_max_retries: int = 2
+    llm_retry_backoff_seconds: float = 0.5
+    llm_response_format: str = "text"  # text | json_object
+    # 成本估算单价（美元/1K tokens）与成本上限（单次请求 / 按组织累计；None=不限）。
+    llm_input_cost_per_1k_usd: float = 0.0
+    llm_output_cost_per_1k_usd: float = 0.0
+    llm_max_cost_usd_per_request: float | None = None
+    llm_max_cost_usd_per_org: float | None = None
+    # 多 provider 配置（JSON 数组；每项含 name/provider_type/base_url/model/api_key_env 等）。
+    # 省略则退化为单个默认 provider（上面字段）。模型名/端点/参数全配置化，禁写死。
+    llm_providers: str | None = None
+    # 生产环境是否允许 Mock（默认禁止，fail-closed）。
+    llm_allow_mock_in_production: bool = False
+
     @property
     def accepted_audiences(self) -> list[str] | None:
         """JWT 校验允许的受众集合（逗号分隔）；空表示不校验（向后兼容）。"""
