@@ -1,0 +1,29 @@
+{
+  "status": "PASS",
+  "passed": 4,
+  "total": 4,
+  "results": [
+    {
+      "scenario": "ratelimit-multi-instance",
+      "status": "PASS",
+      "detail": "4 procs x 20 hits=80, limit=5 -> allowed=5, zcard=5 (expected exactly 5)"
+    },
+    {
+      "scenario": "ratelimit-failclosed",
+      "status": "PASS",
+      "detail": "dead-redis fail_closed raised=True; fail_open degraded_allowed=True (reason=store_unavailable)"
+    },
+    {
+      "scenario": "costledger-redis-concurrency",
+      "status": "PASS",
+      "detail": "4 procs x 10 reserves=40, est=1000micro, day_limit=10000micro -> allowed=10, used_day=10000 (expected allowed=10 used_day=10000)"
+    },
+    {
+      "scenario": "costledger-mysql-persist-dedupe",
+      "status": "PASS",
+      "detail": "row_after_settle=1, row_after_resettle_dedupe=1; rollback_error_row=(0, 'error') (expect (0,'error')); rollback_no_record_row=0 (expect 0); rollback_quota before=8000 mid=28000 after=8000 (mid>before and after==before); fresh_session_row=('fake', 'm1', 8000, 15)"
+    }
+  ],
+  "redis_url": "redis://127.0.0.1:6380/0",
+  "database_url": "mysql+pymysql://root:***@127.0.0.1:3307/crossborder?charset=utf8mb4"
+}

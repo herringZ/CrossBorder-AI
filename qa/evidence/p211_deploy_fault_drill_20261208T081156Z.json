@@ -1,0 +1,69 @@
+﻿{
+    "timestamp_utc":  "20261208T081156Z",
+    "deployment_kind":  "local-bare-process (uvicorn)",
+    "backend_port":  8031,
+    "mysql":  "127.0.0.1:3307 (real MySQL 8.0.37)",
+    "redis":  "127.0.0.1:6380 (real Redis 8.12.1)",
+    "docker_leg":  "NOT VERIFIED (no Docker CLI)",
+    "real_server_leg":  "NOT APPLICABLE (no remote host)",
+    "passed":  11,
+    "total":  11,
+    "result":  "PASS",
+    "checks":  [
+                   {
+                       "scenario":  "infra-up(mysql+redis)",
+                       "status":  "PASS",
+                       "detail":  "mysql:3307 up=True, redis:6380 up=True"
+                   },
+                   {
+                       "scenario":  "deploy-backend-boot",
+                       "status":  "PASS",
+                       "detail":  "uvicorn app.main:app on :8031 pid=12876 /health/live 200 in \u003c=90s"
+                   },
+                   {
+                       "scenario":  "health-live",
+                       "status":  "PASS",
+                       "detail":  "GET /health/live -\u003e 200"
+                   },
+                   {
+                       "scenario":  "health-ready",
+                       "status":  "PASS",
+                       "detail":  "GET /health/ready -\u003e 200 (DB+Redis critical)"
+                   },
+                   {
+                       "scenario":  "health-dependencies",
+                       "status":  "PASS",
+                       "detail":  "GET /health/dependencies -\u003e 200; body[:400]={\"status\":\"degraded\",\"service\":\"CrossBorder AI Backend\",\"version\":\"0.1.0\",\"environment\":\"development\",\"checks\":{\"db\":{\"status\":\"ok\",\"detail\":\"SELECT 1 æå\",\"role\":\"MySQLï¼å\u0085³é®ï¼readiness ä¾èµï¼\"},\"redis\":{\"status\":\"ok\",\"detail\":\"PING -\u003e PONG\",\"role\":\"Redisï¼å\u0085³é®ï¼éæµ/é/é\u0085é¢/ç¼å­ï¼\"},\"worker\":{\"status\":\"down\",\"detail\":\"æªåç°æ´»è· Celery workerï¼å¯è½æªå¯å¨æ broke"
+                   },
+                   {
+                       "scenario":  "metrics-endpoint",
+                       "status":  "PASS",
+                       "detail":  "GET /metrics -\u003e 200; bytes=5353; has http metric=True"
+                   },
+                   {
+                       "scenario":  "openapi-available",
+                       "status":  "PASS",
+                       "detail":  "GET /openapi.json -\u003e 200"
+                   },
+                   {
+                       "scenario":  "business-flow(register/login/protected-get)",
+                       "status":  "PASS",
+                       "detail":  "register=True login=True GET /api/v1/stores=200 (real MySQL-backed, tenant-scoped)"
+                   },
+                   {
+                       "scenario":  "fault-redis-down-recover",
+                       "status":  "PASS",
+                       "detail":  "ready before=200 -\u003e redis killed -\u003e ready=503 (expect 503) -\u003e redis restarted -\u003e ready=200 (expect 200)"
+                   },
+                   {
+                       "scenario":  "fault-mysql-down-recover",
+                       "status":  "PASS",
+                       "detail":  "ready before=200 -\u003e mysqld killed -\u003e ready=503 (expect 503) -\u003e mysqld restarted(up=True) -\u003e ready=200 (expect 200)"
+                   },
+                   {
+                       "scenario":  "fault-backend-restart",
+                       "status":  "PASS",
+                       "detail":  "backend killed -\u003e live=-1 (expect -1/no response) -\u003e restarted -\u003e live200=True ready=200"
+                   }
+               ]
+}

@@ -1,0 +1,34 @@
+{
+  "status": "PASS",
+  "passed": 5,
+  "total": 5,
+  "redis_broker": "redis://127.0.0.1:6380/0",
+  "result_backend": "redis://127.0.0.1:6380/1",
+  "results": [
+    {
+      "scenario": "celery-worker-online",
+      "status": "PASS",
+      "detail": "worker process pid=8724; inspect.ping answered=True"
+    },
+    {
+      "scenario": "celery-broker-worker-result",
+      "status": "PASS",
+      "detail": "app.tasks.ping -> {'pong': True, 'task_id': '44310c13-f8e0-414d-9e8b-62fb12898046', 'hostname': 'herring', 'pid': 23384} (worker hostname/pid prove real remote execution)"
+    },
+    {
+      "scenario": "celery-probe-routing",
+      "status": "PASS",
+      "detail": "reliability_probe(marker=qa-p211-76ae1251) -> {'marker': 'qa-p211-76ae1251', 'task_id': 'fc4fd73a-7831-4865-830d-f007d0927cce', 'hostname': 'herring', 'pid': 23384, 'retries': 0, 'queue': 'default'}"
+    },
+    {
+      "scenario": "celery-idempotency-redis",
+      "status": "PASS",
+      "detail": "acquire#1=True acquire#2=False seen=True after-release=True (expect T,F,T,F->after release T)"
+    },
+    {
+      "scenario": "celery-worker-registered-tasks",
+      "status": "PASS",
+      "detail": "worker registered 2 tasks incl app.tasks.ping=True"
+    }
+  ]
+}
