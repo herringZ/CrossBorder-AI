@@ -40,3 +40,9 @@ Thumbs.db
 
 # --- AgentTeams 运行态（本地）---
 .agent-teams/
+
+# DB export/backup artifacts must NEVER be committed (CTO P2.11/12)
+qa/evidence/*.sql
+qa/evidence/*.sql.gz
+qa/evidence/*.sql.*
+*.sql.gz

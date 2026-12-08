@@ -1,0 +1,10 @@
+{
+  "src": "crossborder",
+  "dst": "crossborder_qa_restore",
+  "table_set_equal": true,
+  "src_tables": 36,
+  "dst_tables": 36,
+  "src_rows": 127,
+  "dst_rows": 127,
+  "mismatch": {}
+}

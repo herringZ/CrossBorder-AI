@@ -1,0 +1,18 @@
+﻿{
+    "timestamp_utc":  "20261208T090924Z",
+    "source_db":  "crossborder",
+    "restore_db":  "crossborder_qa_restore",
+    "dump_file":  "p211_backup_20261208T090924Z.sql",
+    "sha256":  "28171D798683963954C4F0B3875FF3F5A5F892FCC09121830D0777426025BDCC",
+    "dump_raw_bytes":  127502,
+    "dump_gz_bytes":  14978,
+    "table_set_equal":  true,
+    "src_tables":  36,
+    "dst_tables":  36,
+    "src_rows":  127,
+    "dst_rows":  127,
+    "row_mismatch":  {
+
+                     },
+    "result":  "PASS"
+}

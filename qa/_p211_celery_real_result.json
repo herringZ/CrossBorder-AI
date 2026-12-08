@@ -8,17 +8,17 @@
     {
       "scenario": "celery-worker-online",
       "status": "PASS",
-      "detail": "worker process pid=8724; inspect.ping answered=True"
+      "detail": "worker process pid=13688; inspect.ping answered=True"
     },
     {
       "scenario": "celery-broker-worker-result",
       "status": "PASS",
-      "detail": "app.tasks.ping -> {'pong': True, 'task_id': '44310c13-f8e0-414d-9e8b-62fb12898046', 'hostname': 'herring', 'pid': 23384} (worker hostname/pid prove real remote execution)"
+      "detail": "app.tasks.ping -> {'pong': True, 'task_id': '3c2e3b14-5594-40a2-b032-adf850f368e2', 'hostname': 'herring', 'pid': 23044} (worker hostname/pid prove real remote execution)"
     },
     {
       "scenario": "celery-probe-routing",
       "status": "PASS",
-      "detail": "reliability_probe(marker=qa-p211-76ae1251) -> {'marker': 'qa-p211-76ae1251', 'task_id': 'fc4fd73a-7831-4865-830d-f007d0927cce', 'hostname': 'herring', 'pid': 23384, 'retries': 0, 'queue': 'default'}"
+      "detail": "reliability_probe(marker=qa-p211-5e41d98f) -> {'marker': 'qa-p211-5e41d98f', 'task_id': 'aa7e3657-5b72-4e25-8771-e1b4447c1998', 'hostname': 'herring', 'pid': 23044, 'retries': 0, 'queue': 'default'}"
     },
     {
       "scenario": "celery-idempotency-redis",
