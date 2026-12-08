@@ -9,7 +9,13 @@
 """
 from __future__ import annotations
 
-from app.celery_app import celery_app
+from app.celery_app import (
+    REPORT_MAX_RETRIES,
+    REPORT_RETRY_BACKOFF_BASE,
+    REPORT_RETRY_BACKOFF_MAX,
+    celery_app,
+)
+from app.tasks.reliability import compute_retry_countdown
 
 
 @celery_app.task(name="app.tasks.generate_scheduled_operation_reports", bind=True, max_retries=0)
@@ -50,7 +56,12 @@ def generate_scheduled_operation_reports(self) -> dict:  # noqa: ANN001
     return {"organizations": len(org_ids), "generated": generated, "results": results}
 
 
-@celery_app.task(name="app.tasks.generate_single_operation_report", bind=True, max_retries=2, default_retry_delay=60)
+@celery_app.task(
+    name="app.tasks.generate_single_operation_report",
+    bind=True,
+    max_retries=REPORT_MAX_RETRIES,
+    default_retry_delay=REPORT_RETRY_BACKOFF_BASE,
+)
 def generate_single_operation_report(self, report_id: int) -> dict:  # noqa: ANN001
     from app.db.session import SessionLocal
     from app.models.operation_report import OperationReport
@@ -66,7 +77,13 @@ def generate_single_operation_report(self, report_id: int) -> dict:  # noqa: ANN
         try:
             report = svc.regenerate(int(report_id))
         except Exception as exc:  # noqa: BLE001 - 失败按 max_retries 重试
-            raise self.retry(exc=exc)
+            # 指数退避（60s -> 120s -> ...，封顶 REPORT_RETRY_BACKOFF_MAX），避免瞬时拥塞叠加。
+            countdown = compute_retry_countdown(
+                self.request.retries,
+                base_seconds=REPORT_RETRY_BACKOFF_BASE,
+                max_seconds=REPORT_RETRY_BACKOFF_MAX,
+            )
+            raise self.retry(exc=exc, countdown=countdown)
     return {"ok": True, "report_id": report["id"], "status": report["status"], "version": report["version"]}
 
 
